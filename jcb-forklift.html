@@ -82,6 +82,13 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 #btn-lift{right:calc(18px + env(safe-area-inset-right));bottom:calc(96px + env(safe-area-inset-bottom));width:120px;height:64px}
 #btn-drop{right:calc(18px + env(safe-area-inset-right));bottom:calc(22px + env(safe-area-inset-bottom));width:120px;height:64px}
 @media (max-height:480px){#joy{width:120px;height:120px}#knob{left:32px;top:32px;width:56px;height:56px}#btn-lift{bottom:calc(78px + env(safe-area-inset-bottom));height:54px}#btn-drop{height:54px}}
+.orbit-btn{border-color:#f59e0b;color:#fde68a;background:rgba(120,53,15,.85)}
+#loadstatus.ready{color:#fde047;background:rgba(21,128,61,.85);border-radius:4px;padding:0 4px}
+@media (max-width:600px){
+ #camrow{flex-wrap:wrap;overflow-x:visible}
+ .cam-btn,.chip{padding:5px 6px;font-size:10px}
+
+}
 </style>
 </head>
 <body>
@@ -112,6 +119,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
   <button class="cam-btn glass" data-cam="incab">In Cab</button>
   <button class="cam-btn glass" data-cam="overhead">Overhead</button>
   <button class="cam-btn glass on" data-cam="hero">3/4</button>
+  <button class="cam-btn glass orbit-btn" data-cam="orbit">360° / Orbit</button>
   <button class="chip glass" id="btn-door">Cab Door: SHUT</button>
   <button class="chip glass" id="drawer-toggle">Hydraulics ▾</button>
   <button class="chip glass" id="btn-reset">Reset</button>
@@ -3862,7 +3870,7 @@ var joy={x:0,y:0};
   }
   window.addEventListener('touchend',joyEnd);window.addEventListener('touchcancel',joyEnd);window.addEventListener('mouseup',joyEnd);
 })();
-var MAX_STEER=70*Math.PI/180;
+var MAX_STEER=42*Math.PI/180;
 function setSteeringWheelAngle(deg){ sim.steerAngleDeg=deg; }
 
 // ---------------- Colliders ----------------
@@ -3982,6 +3990,111 @@ function forksInPocket(b){
   }
   return inserted>=1&&okHeight&&inserted===2;
 }
+
+// ---------- Generous touch pickup ----------
+// Returns {i, aligned, dist} for the best crate candidate.
+function forkPointsWorld(){
+  var pts=[];
+  var mid=(forkInfo.bladeX[0]+forkInfo.bladeX[1])/2+sim.sideShift;
+  for(var t=0;t<=1.0001;t+=0.1){
+    pts.push(localToWorld(mid, forkInfo.heelZ+(forkInfo.tipZ-forkInfo.heelZ)*t, {x:0,z:0}));
+  }
+  return pts;
+}
+function crateAlignment(b){
+  var cs=Math.cos(b.heading), sn=Math.sin(b.heading);
+  var pts=forkPointsWorld();
+  var bestLat=1e9, inside=false;
+  for(var k=0;k<pts.length;k++){
+    var dx=pts[k].x-b.x, dz=pts[k].z-b.z;
+    var px=dx*cs-dz*sn, pz=dx*sn+dz*cs;
+    if(Math.abs(px)<=PAL.halfX+0.10 && Math.abs(pz)<=PAL.halfZ+0.10){
+      inside=true;
+      // lateral offset from crate centre line (smaller of the two axes distances)
+      var lat=Math.min(Math.abs(px),Math.abs(pz));
+      if(lat<bestLat)bestLat=lat;
+    }
+  }
+  var fs=forkState();
+  var forkBottom=fs.top-FORK.thick;
+  var heightOk=forkBottom<=b.y+0.30 && fs.top>=b.y-0.05;
+  // facing: fork direction vs crate axes within ~35 degrees
+  var fdx=Math.sin(sim.heading), fdz=Math.cos(sim.heading);
+  var lx=Math.abs(fdx*cs-fdz*sn), lz=Math.abs(fdx*sn+fdz*cs);
+  var facing=Math.min(lx,lz)<0.57;
+  return {inside:inside, lat:bestLat, heightOk:heightOk, facing:facing,
+          aligned: inside && bestLat<=0.35+0.30 && heightOk && facing};
+}
+function findAlignedCrate(){
+  if(sim.carryingIndex>=0)return -1;
+  var best=-1, bestLat=1e9;
+  for(var i=0;i<sim.boxes.length;i++){
+    var b=sim.boxes[i]; if(b.carried)continue;
+    var a=crateAlignment(b);
+    if(a.aligned && a.lat<bestLat){best=i;bestLat=a.lat;}
+  }
+  return best;
+}
+// auto-assist: crate within ~1 m of the forks and roughly facing
+function findAssistCrate(){
+  if(sim.carryingIndex>=0)return -1;
+  var tip=localToWorld(0, forkInfo.tipZ, {x:0,z:0});
+  var heel=localToWorld(0, forkInfo.heelZ, {x:0,z:0});
+  var best=-1, bd=1e9;
+  for(var i=0;i<sim.boxes.length;i++){
+    var b=sim.boxes[i]; if(b.carried)continue;
+    var d=Math.min(Math.hypot(b.x-tip.x,b.z-tip.z), Math.hypot(b.x-heel.x,b.z-heel.z));
+    // also distance from fork mid
+    var m=localToWorld(0,(forkInfo.tipZ+forkInfo.heelZ)/2,{x:0,z:0});
+    d=Math.min(d, Math.hypot(b.x-m.x,b.z-m.z));
+    var a=crateAlignment(b);
+    var fs=forkState();
+    if(d<=1.0+0.6 && a.facing && (fs.top-FORK.thick)<=b.y+0.45 && d<bd){
+      // crate must be in front of the forklift
+      var s=Math.sin(sim.heading), c=Math.cos(sim.heading);
+      var lon=(b.x-sim.x)*s+(b.z-sim.z)*c;
+      if(lon>0.8){best=i;bd=d;}
+    }
+  }
+  return best;
+}
+function assistAlign(i){
+  // gently move the forklift so the fork centre line passes through the crate centre and heading matches a crate axis
+  var b=sim.boxes[i];
+  var target=Math.round((sim.heading-b.heading)/(Math.PI/2))*(Math.PI/2)+b.heading;
+  sim.heading=target;
+  var s=Math.sin(sim.heading), c=Math.cos(sim.heading);
+  var dx=b.x-sim.x, dz=b.z-sim.z;
+  var lat=dx*c-dz*s;           // crate lateral offset in forklift frame
+  var shift=lat-sim.sideShift;  // move sideways
+  sim.x+=shift*c; sim.z-=shift*s;
+  // ensure forks reach into the footprint: if too far, nudge forward
+  var lon=(b.x-sim.x)*s+(b.z-sim.z)*c;
+  var want=forkInfo.tipZ-0.35;
+  if(lon>want+0.3){var mv=Math.min(lon-want,1.2);sim.x+=mv*s;sim.z+=mv*c;}
+  sim.speed=0;
+}
+var liftTapRequested=false;
+function requestLiftPickup(){
+  liftTapRequested=true;
+}
+function tryPickupNow(src){
+  if(sim.carryingIndex>=0)return false;
+  var i=findAlignedCrate();
+  if(i<0){
+    i=findAssistCrate();
+    if(i>=0)assistAlign(i);
+  }
+  if(i>=0){
+    // forks low enough to be under the deck
+    if(sim.liftHeight>0.25)setLift(0.05);
+    pickUp(i);
+    if(sim.liftHeight<0.45)setLift(0.55);
+    return true;
+  }
+  return false;
+}
+
 function anyCrateOnForks(){
   for(var i=0;i<sim.boxes.length;i++){
     var b=sim.boxes[i];if(b.carried)continue;
@@ -4105,11 +4218,19 @@ function updateCrates(dt){
       if(b.y<sup)b.y=sup;
     }
   }
+  if(liftTapRequested){
+    liftTapRequested=false;
+    if(sim.carryingIndex<0){
+      if(!tryPickupNow('lift')) showToast('Drive forks under a crate');
+    }
+  }
   liftRequested=false;
   var ci=sim.carryingIndex;
   var ls=$('loadstatus');
-  if(ci>=0){ls.textContent='CARRYING: '+sim.boxes[ci].id+' · LIFT '+sim.liftHeight.toFixed(2)+' m';ls.classList.add('carry');}
-  else{ls.textContent='FORKS: EMPTY · LIFT '+sim.liftHeight.toFixed(2)+' m';ls.classList.remove('carry');}
+  if(ci>=0){ls.textContent='CARRYING: '+sim.boxes[ci].id+' · LIFT '+sim.liftHeight.toFixed(2)+' m';ls.classList.add('carry');ls.classList.remove('ready');}
+  else if(findAlignedCrate()>=0){ls.textContent='CRATE IN POCKET – tap LIFT';ls.classList.add('carry');ls.classList.add('ready');}
+  else if(findAssistCrate()>=0){ls.textContent='NEAR CRATE – tap LIFT to pick up';ls.classList.remove('carry');}
+  else{ls.textContent='Drive forks under a crate';ls.classList.remove('carry');ls.classList.remove('ready');}
 }
 
 // ---------------- Shared physics step ----------------
@@ -4447,7 +4568,8 @@ function init3D(){
 
   // Camera
   var camPos=new THREE.Vector3(),camLook=new THREE.Vector3(),snap=true;
-  var orbit={yaw:0,pitch:0};
+  var orbit={theta:0.8,phi:1.05,radius:9.0};
+  window.__orbit=orbit;
   function updateCamera(dt){
     var h=sim.heading,fx=Math.sin(h),fz=Math.cos(h),rx=Math.cos(h),rz=-Math.sin(h);
     var tp=new THREE.Vector3(),tl=new THREE.Vector3();
@@ -4461,6 +4583,11 @@ function init3D(){
       tp.set(e.x,2.38,e.z);
       var l=localToWorld(bodyOffset.x,bodyOffset.z+8.0,{x:0,z:0});
       tl.set(l.x,1.55,l.z);
+    }else if(sim.cameraMode==='orbit'){
+      var sp=Math.sin(orbit.phi);
+      tp.set(sim.x+orbit.radius*sp*Math.sin(orbit.theta), 1.2+orbit.radius*Math.cos(orbit.phi), sim.z+orbit.radius*sp*Math.cos(orbit.theta));
+      if(tp.y<0.35)tp.y=0.35;
+      tl.set(sim.x,1.2,sim.z);
     }else if(sim.cameraMode==='overhead'){
       tp.set(sim.x-fx*0.5,15,sim.z-fz*0.5+0.01);
       tl.set(sim.x+fx*2.0,0,sim.z+fz*2.0);
@@ -4470,12 +4597,56 @@ function init3D(){
       tl.set(sim.x+fx*0.8,1.2,sim.z+fz*0.8);
     }
     camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
-    var k=snap?1:1-Math.exp(-dt*(sim.cameraMode==='incab'?14:5));snap=false;
+    var k=snap?1:(sim.cameraMode==='orbit'?1:1-Math.exp(-dt*(sim.cameraMode==='incab'?14:5)));snap=false;
     camPos.lerp(tp,k);camLook.lerp(tl,k);
     camera.position.copy(camPos);camera.lookAt(camLook);
     if(window.__fk){window.__fk.camTarget=tp.toArray();}
   }
   window.__setCam=function(m){setCam(m);};
+
+  // Orbit camera controls: one-finger drag rotates, pinch / wheel zooms. Only on the 3D canvas.
+  (function(){
+    var cv=canvas;
+    cv.style.touchAction='none';
+    var pts={}, dragId=null, lx=0, ly=0, pinchD=0;
+    function count(){return Object.keys(pts).length;}
+    function pinchDist(){var k=Object.keys(pts);if(k.length<2)return 0;var a=pts[k[0]],b=pts[k[1]];return Math.hypot(a.x-b.x,a.y-b.y);}
+    cv.addEventListener('pointerdown',function(e){
+      if(sim.cameraMode!=='orbit')return;
+      pts[e.pointerId]={x:e.clientX,y:e.clientY};
+      try{cv.setPointerCapture(e.pointerId);}catch(_){}
+      if(count()===1){dragId=e.pointerId;lx=e.clientX;ly=e.clientY;}
+      else if(count()===2){pinchD=pinchDist();dragId=null;}
+      e.preventDefault();
+    });
+    cv.addEventListener('pointermove',function(e){
+      if(sim.cameraMode!=='orbit'||!pts[e.pointerId])return;
+      pts[e.pointerId]={x:e.clientX,y:e.clientY};
+      if(count()>=2){
+        var d=pinchDist();
+        if(pinchD>0&&d>0){orbit.radius=Math.max(3.0,Math.min(28,orbit.radius*pinchD/d));}
+        pinchD=d;
+      }else if(e.pointerId===dragId){
+        var dx=e.clientX-lx, dy=e.clientY-ly;lx=e.clientX;ly=e.clientY;
+        orbit.theta-=dx*0.008;
+        orbit.phi=Math.max(0.12,Math.min(1.5,orbit.phi-dy*0.006));
+      }
+      e.preventDefault();
+    });
+    function up(e){
+      delete pts[e.pointerId];
+      if(count()===1){var k=Object.keys(pts)[0];dragId=+k;lx=pts[k].x;ly=pts[k].y;}
+      if(count()===0)dragId=null;
+      pinchD=0;
+    }
+    cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+    cv.addEventListener('wheel',function(e){
+      if(sim.cameraMode!=='orbit')return;
+      e.preventDefault();
+      orbit.radius=Math.max(3.0,Math.min(28,orbit.radius*(1+e.deltaY*0.0012)));
+    },{passive:false});
+  })();
+
   function setCam(m){
     sim.cameraMode=m;snap=true;
     document.querySelectorAll('.cam-btn').forEach(function(b){b.classList.toggle('on',b.dataset.cam===m);});
@@ -4517,15 +4688,21 @@ function init3D(){
 }
 
 // ---------------- UI wiring ----------------
-function bindHold(id,flag){
+function bindHold(id,flag,onTap){
   var el=$(id);if(!el)return;
-  var on=function(e){e.preventDefault();keys[flag]=true;el.classList.add('held');};
-  var off=function(){keys[flag]=false;el.classList.remove('held');};
-  el.addEventListener('pointerdown',on);
-  el.addEventListener('pointerup',off);el.addEventListener('pointercancel',off);el.addEventListener('pointerleave',off);
+  var lastTouch=0, active=false;
+  var on=function(){ if(active)return; active=true; keys[flag]=true; el.classList.add('held'); if(onTap)onTap(); };
+  var off=function(){ if(!active)return; active=false; keys[flag]=false; el.classList.remove('held'); };
+  el.addEventListener('touchstart',function(e){e.preventDefault();lastTouch=Date.now();on();},{passive:false});
+  el.addEventListener('touchend',function(e){e.preventDefault();lastTouch=Date.now();off();},{passive:false});
+  el.addEventListener('touchcancel',function(){off();});
+  el.addEventListener('mousedown',function(e){ if(Date.now()-lastTouch<800)return; e.preventDefault(); on(); });
+  window.addEventListener('mouseup',function(){ if(Date.now()-lastTouch<800)return; off(); });
+  el.addEventListener('click',function(e){ e.preventDefault(); });
 }
+bindHold('btn-lift','liftUp',function(){requestLiftPickup();});
+bindHold('btn-drop','liftDown');
 
-bindHold('btn-lift','liftUp');bindHold('btn-drop','liftDown');
 
 function toggleDoor(){
   sim.cabDoorOpen=!sim.cabDoorOpen;
