@@ -264,6 +264,9 @@
   }
 </script>
 
+<!-- GLTFLoader r128 (not on cdnjs): jsDelivr -> unpkg; if both fail, a procedural worker is used -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+
 <script>
 (function () {
   'use strict';
@@ -1671,6 +1674,8 @@
     clumps.forEach(function (b, k) { gi.setMatrixAt(k, xform([b[0], -0.07, b[1]], [0, b[3], 0], b[2])); });
     staticRoot.add(gi);
     window.__treeCounts = { conifers: conifers.length, aspens: aspens.length };
+    window.__treeColliders = conifers.map(function (t) { return [t[0], t[1], 0.28 * t[2] + 0.1]; })
+      .concat(aspens.map(function (t) { return [t[0], t[1], 0.2 * t[2] + 0.1]; }));
   })();
 
   // =====================================================================
@@ -2174,8 +2179,9 @@
     try { glCanvas.setPointerCapture(ev.pointerId); } catch (e) {}
     pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
     var n = pointerCount();
+    if (pm.mode !== 'orbit') { gesture = null; return; }
     if (n === 1) {
-      var hit = state.placing ? null : pickEntity(ev.clientX, ev.clientY);
+      var hit = (state.placing || state.placingWorker) ? null : pickAny(ev.clientX, ev.clientY);
       gesture = { mode: 'tap', startX: ev.clientX, startY: ev.clientY, lastX: ev.clientX, lastY: ev.clientY, moved: false,
         hit: hit, button: ev.button, multi: false };
       if (hit && hit.id === state.selectedId && !hit.valve) {
@@ -2198,6 +2204,7 @@
 
   glCanvas.addEventListener('pointermove', function (ev) {
     if (!pointers[ev.pointerId] || !gesture) return;
+    if (pm.mode !== 'orbit') return;
     ev.preventDefault();
     pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
     var n = pointerCount();
@@ -2224,8 +2231,15 @@
       var gp = groundPoint(ev.clientX, ev.clientY);
       var e = selected();
       if (gp && e) {
-        var c = clampToPad(snapCoord(gp.x + gesture.dragOffset[0]), snapCoord(gp.z + gesture.dragOffset[1]));
+        var c;
+        if (e.type === 'wellhead') c = clampToPad(snapCoord(gp.x + gesture.dragOffset[0]), snapCoord(gp.z + gesture.dragOffset[1]));
+        else {
+          c = [gp.x + gesture.dragOffset[0], gp.z + gesture.dragOffset[1]];
+          c = [Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, c[0])), Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, c[1]))];
+          e.obj.userData.walk = null;
+        }
         e.position[0] = c[0]; e.position[2] = c[1];
+        e.position[1] = e.type === 'wellhead' ? 0 : groundHeightAt(c[0], c[1]);
         Registry.sync(e);
         updateSelRow();
       }
@@ -2254,6 +2268,7 @@
   }, { passive: false });
 
   function handleTap(cx, cy, hit) {
+    if (state.placingWorker || pm.walkArm) { orbitTap(cx, cy); return; }
     if (state.placing) {
       var gp = groundPoint(cx, cy);
       if (!gp || !onPad(gp.x, gp.z)) { toast('Tap inside the lease pad to place a wellhead.', true); return; }
@@ -2264,6 +2279,7 @@
       toast(e.name + ' placed at X ' + c[0].toFixed(1) + ' m, Z ' + c[1].toFixed(1) + ' m');
       return;
     }
+    if (!hit) { var anyHit = pickAny(cx, cy); if (anyHit && Registry.entities[anyHit.id].type !== 'wellhead') hit = anyHit; }
     if (hit) {
       var ent = Registry.entities[hit.id];
       if (hit.valve && state.selectedId === hit.id) {
@@ -2339,7 +2355,7 @@
     }
     setSelected(null);
     setPlacing(false);
-    Registry.clearMovable();
+    wells().forEach(function (w) { Registry.remove(w.id); });
     rowPositions().forEach(function (p, i) {
       Registry.add('wellhead', { name: 'Well ' + (i + 1) + 'H', position: [p[0], 0, p[1]], rotationY: 0 });
     });
@@ -2421,7 +2437,7 @@
     if (!wells().length) { toast('Lease already has no wellheads.'); return; }
     if (!window.confirm('Remove all wellheads from the lease?')) return;
     setSelected(null);
-    Registry.clearMovable();
+    wells().forEach(function (w) { Registry.remove(w.id); });
     updateStatus(); scheduleSave();
     toast('All wellheads cleared');
   });
@@ -2444,10 +2460,12 @@
         id: e.id, type: e.type, category: def.category, name: e.name, movable: !!def.movable,
         position: { x: r3(e.position[0]), y: 0, z: r3(e.position[2]) },
         rotationDeg: { x: 0, y: r3(e.rotationY), z: 0 },
-        dimensions: def.footprint ? { footprintLength: def.footprint.length, footprintWidth: def.footprint.width, height: e.type === 'wellhead' ? 5.72 : undefined } : undefined,
+        dimensions: def.footprint ? { footprintLength: def.footprint.length, footprintWidth: def.footprint.width, height: e.type === 'wellhead' ? 5.72 : (e.type === 'worker' ? 1.78 : undefined) } : undefined,
         colors: e.type === 'wellhead' ? { steel: COLORS.brushedSteel, treeCap: COLORS.bjBlue, handwheels: [COLORS.handwheelRed, COLORS.handwheelBlue], cellar: COLORS.corrugatedSteel, cellarMats: COLORS.plywood, valveBodies: COLORS.bjBlue } : undefined,
         state: JSON.parse(JSON.stringify(e.state))
       };
+      if (def.category === 'people') o.position.y = r3(e.position[1]);
+      if (def.drivable) o.drivable = true;
       objs.push(o);
     });
     return {
@@ -2475,7 +2493,9 @@
       objects: objs,
       // convenience lists for downstream simulators (e.g. titan_trailer_simulator.html)
       wellheads: objs.filter(function (o) { return o.type === 'wellhead'; }),
-      units: objs.filter(function (o) { return o.category === 'units'; })
+      units: objs.filter(function (o) { return o.category === 'units'; }),
+      people: objs.filter(function (o) { return o.category === 'people'; }),
+      vehicles: objs.filter(function (o) { return o.category === 'vehicles'; })
     };
   }
 
@@ -2555,15 +2575,17 @@
     if (!list) throw new Error('no objects list found');
     setSelected(null);
     Registry.clearMovable();
-    var count = 0, skipped = [];
+    var count = 0, skipped = [], nPeople = 0;
     list.forEach(function (o) {
       if (!o || !o.type) return;
       var def = Registry.types[o.type];
       if (!def || !def.movable) { if (!def && o.category !== 'static') skipped.push(o.type); return; }
       var p = readPos(o);
-      var c = clampToPad(p[0], p[2]);
+      var c = o.type === 'wellhead' ? clampToPad(p[0], p[2]) : [Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, p[0])), Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, p[2]))];
       var id = (o.id && !Registry.entities[o.id]) ? o.id : undefined;
-      var e = Registry.add(o.type, { id: id, name: o.name || nextWellName(), position: [c[0], 0, c[1]], rotationY: readRotY(o), state: o.state });
+      var nm = o.name || (def.category === 'people' ? nextWorkerName() : (o.type === 'wellhead' ? nextWellName() : def.label));
+      var e = Registry.add(o.type, { id: id, name: nm, position: [c[0], 0, c[1]], rotationY: readRotY(o), state: o.state });
+      if (def.category === 'people') nPeople++;
       if (o.id) { var m = /_(\d+)$/.exec(o.id); if (m) Registry.nextNum = Math.max(Registry.nextNum, Number(m[1]) + 1); }
       if (o.type === 'wellhead') count++;
     });
@@ -2573,7 +2595,9 @@
       syncToggles();
     }
     if (skipped.length) console.warn('Skipped unknown object types on import:', skipped);
+    ensureTestPickup();
     updateStatus(); updateSelRow(); scheduleSave();
+    importLayout.lastPeople = nPeople;
     return count;
   }
   function syncToggles() {
@@ -2601,6 +2625,891 @@
   window.addEventListener('pagehide', saveNow);
 
   // =====================================================================
+  // 15. PEOPLE, FREE ROAMING, FIRST/THIRD PERSON, DRIVABLE UNITS
+  // =====================================================================
+  // Worker model: worker.glb (relative, hosted next to this file). Falls back to a procedural worker.
+  var WORLD_LIMIT = 1500;
+  var WORKER_R = 0.35;
+  var WALK_SPEED = 1.4, RUN_SPEED = 4.0;
+  var treeColliders = window.__treeColliders || [];
+
+  function groundHeightAt(x, z) {
+    if (onPad(x, z)) return 0;
+    var dx = Math.max(0, Math.abs(x) - PAD_HX), dz = Math.max(0, Math.abs(z) - PAD_HZ);
+    var d = Math.max(dx, dz);
+    if (d < LEASE.skirt.width) return -0.07 * (d / LEASE.skirt.width);
+    var h = -0.07;
+    // lease road and county road surfaces are slightly above the terrain
+    if (Math.abs(x) <= LEASE.leaseRoad.width / 2 && z > PAD_HZ + LEASE.skirt.width && z <= LEASE.countyRoad.zCenter + LEASE.countyRoad.width / 2) h = -0.025;
+    if (Math.abs(z - LEASE.countyRoad.zCenter) <= LEASE.countyRoad.width / 2 && Math.abs(x) <= LEASE.countyRoad.length / 2) h = -0.03;
+    return h;
+  }
+  function inWorld(x, z) { return Math.abs(x) <= WORLD_LIMIT && Math.abs(z) <= WORLD_LIMIT; }
+  function workers() { return Registry.list('worker'); }
+  function people() { return Registry.list().filter(function (e) { return Registry.types[e.type].category === 'people'; }); }
+
+  // ---------- worker models ----------
+  var workerAsset = { status: 'loading', scene: null, clips: [], skinned: false };
+  function markShared(root) {
+    root.traverse(function (o) {
+      if (o.geometry) o.geometry.userData.shared = true;
+      if (o.isMesh || o.isSkinnedMesh) { o.castShadow = SHADOWS; o.receiveShadow = false; o.frustumCulled = false; }
+    });
+  }
+  function buildProceduralWorker() {
+    var g = new THREE.Group();
+    var cover = new THREE.MeshStandardMaterial({ color: 0x6b6247, roughness: 0.85 });
+    var stripe = new THREE.MeshStandardMaterial({ color: 0xd9e021, roughness: 0.5, emissive: 0x3a3d08 });
+    var skin = new THREE.MeshStandardMaterial({ color: 0xc99a72, roughness: 0.7 });
+    var hat = new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.45 });
+    var boot = new THREE.MeshStandardMaterial({ color: 0x3b2a1c, roughness: 0.8 });
+    function add(geo, mat, x, y, z) { var m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = SHADOWS; g.add(m); return m; }
+    [-0.11, 0.11].forEach(function (x) {
+      add(new THREE.BoxGeometry(0.16, 0.8, 0.18), cover, x, 0.5, 0);
+      add(new THREE.BoxGeometry(0.17, 0.12, 0.28), boot, x, 0.06, 0.04);
+    });
+    add(new THREE.BoxGeometry(0.46, 0.66, 0.26), cover, 0, 1.2, 0);
+    add(new THREE.BoxGeometry(0.47, 0.06, 0.27), stripe, 0, 1.32, 0);
+    add(new THREE.BoxGeometry(0.47, 0.06, 0.27), stripe, 0, 1.12, 0);
+    [-0.29, 0.29].forEach(function (x) {
+      add(new THREE.BoxGeometry(0.12, 0.6, 0.13), cover, x, 1.18, 0);
+      add(new THREE.BoxGeometry(0.125, 0.06, 0.135), stripe, x, 1.1, 0);
+    });
+    add(new THREE.SphereGeometry(0.115, 14, 10), skin, 0, 1.64, 0);
+    add(new THREE.SphereGeometry(0.15, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), hat, 0, 1.68, 0);
+    var brim = add(new THREE.CylinderGeometry(0.19, 0.19, 0.015, 18), hat, 0, 1.68, 0.03);
+    g.userData.procedural = true;
+    return g;
+  }
+  function instantiateWorkerModel() {
+    if (workerAsset.status === 'ready' && workerAsset.scene) {
+      var src = workerAsset.scene;
+      var m = (workerAsset.skinned && THREE.SkeletonUtils && THREE.SkeletonUtils.clone) ? THREE.SkeletonUtils.clone(src) : src.clone(true);
+      var box = new THREE.Box3().setFromObject(m);
+      var hgt = box.max.y - box.min.y;
+      var s = hgt > 0.01 ? 1.78 / hgt : 1;
+      m.scale.multiplyScalar(s);
+      m.position.y -= box.min.y * s;
+      markShared(m);
+      return m;
+    }
+    return buildProceduralWorker();
+  }
+  function attachWorkerModel(e) {
+    var holder = e.obj.userData.modelHolder;
+    while (holder.children.length) holder.remove(holder.children[0]);
+    var m = instantiateWorkerModel();
+    m.traverse(function (o) { o.userData.entityId = e.id; });
+    holder.add(m);
+    e.obj.userData.model = m;
+    e.obj.userData.mixer = null;
+    e.obj.userData.actions = null;
+    if (workerAsset.clips.length && !m.userData.procedural) {
+      var mixer = new THREE.AnimationMixer(m);
+      var acts = {};
+      workerAsset.clips.forEach(function (c) { acts[c.name.toLowerCase()] = mixer.clipAction(c); });
+      e.obj.userData.mixer = mixer;
+      e.obj.userData.actions = acts;
+      var idle = findClip(acts, ['idle', 'stand']);
+      if (idle) idle.play();
+    }
+  }
+  function findClip(acts, keys) {
+    for (var n in acts) for (var i = 0; i < keys.length; i++) if (n.indexOf(keys[i]) >= 0) return acts[n];
+    return null;
+  }
+  function ensureGLTFLoader(cb) {
+    if (typeof THREE.GLTFLoader === 'function') { cb(); return; }
+    var urls = ['https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js',
+                'https://unpkg.com/three@0.128.0/examples/js/loaders/GLTFLoader.js'];
+    var i = 0;
+    (function next() {
+      if (typeof THREE.GLTFLoader === 'function') { cb(); return; }
+      if (i >= urls.length) { cb(); return; }
+      var s = document.createElement('script');
+      s.src = urls[i++]; s.async = true;
+      s.onload = function () { cb(); };
+      s.onerror = function () { next(); };
+      document.head.appendChild(s);
+    })();
+  }
+  function loadWorkerAsset() { ensureGLTFLoader(loadWorkerAssetNow); }
+  function loadWorkerAssetNow() {
+    if (typeof THREE.GLTFLoader !== 'function') { workerAsset.status = 'fallback'; return; }
+    try {
+      new THREE.GLTFLoader().load('worker.glb', function (gltf) {
+        workerAsset.scene = gltf.scene;
+        workerAsset.clips = gltf.animations || [];
+        var sk = false;
+        gltf.scene.traverse(function (o) { if (o.isSkinnedMesh) sk = true; });
+        workerAsset.skinned = sk;
+        workerAsset.status = 'ready';
+        workers().forEach(attachWorkerModel);
+      }, undefined, function () {
+        workerAsset.status = 'fallback';
+      });
+    } catch (err) { workerAsset.status = 'fallback'; }
+  }
+
+  function nextWorkerName() {
+    var n = 1, names = {};
+    workers().forEach(function (w) { names[w.name] = true; });
+    while (names['Worker ' + n]) n++;
+    return 'Worker ' + n;
+  }
+
+  function buildWorker(e) {
+    var root = new THREE.Group();
+    root.name = e.id;
+    var holder = new THREE.Group();
+    root.add(holder);
+    root.userData.modelHolder = holder;
+    var ring = new THREE.Mesh(sharedGeo('selRingWorker', function () { return new THREE.PlaneGeometry(1.7, 1.7); }), MAT.selectRing.clone());
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.03; ring.visible = false; ring.name = 'selection_ring';
+    ring.userData.ownMaterial = true;
+    root.add(ring);
+    root.userData.ring = ring;
+    var blob = new THREE.Mesh(sharedGeo('workerBlob', function () { var g = new THREE.CircleGeometry(0.42, 18); g.rotateX(-Math.PI / 2); return g; }), MAT.blob);
+    blob.position.y = 0.012; root.add(blob);
+    var sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture(e.name), depthTest: true, transparent: true }));
+    sprite.scale.set(1.5, 0.375, 1);
+    sprite.position.set(0, 2.15, 0);
+    sprite.name = 'label';
+    sprite.visible = labelsVisible;
+    root.add(sprite);
+    root.userData.label = sprite;
+    root.userData.walk = null; // {x, z} tap-to-walk destination
+    root.userData.phase = 0;
+    root.userData.speed = 0;
+    return root;
+  }
+  Registry.registerType('worker', {
+    label: 'Worker', category: 'people', movable: true,
+    footprint: { length: 0.6, width: 0.6 },
+    defaultState: {},
+    build: buildWorker,
+    afterAdd: function (e) {
+      attachWorkerModel(e);
+      e.position[1] = groundHeightAt(e.position[0], e.position[2]);
+      Registry.sync(e);
+    }
+  });
+
+  // ---------- placeholder drivable test vehicle: BJ-blue pickup ----------
+  function buildPickup(e) {
+    var root = new THREE.Group();
+    root.name = e.id;
+    var blue = new THREE.MeshStandardMaterial({ color: 0x15499f, roughness: 0.35, metalness: 0.35 });
+    var dark = new THREE.MeshStandardMaterial({ color: 0x1b1f26, roughness: 0.8 });
+    var glass = new THREE.MeshStandardMaterial({ color: 0x2a3d55, roughness: 0.1, metalness: 0.4, transparent: true, opacity: 0.45 });
+    var chrome = new THREE.MeshStandardMaterial({ color: 0xc9ced6, roughness: 0.3, metalness: 0.8 });
+    var bag = new PartBag();
+    // local frame: +Z forward (nose), length 5.4, width 2.0
+    function add(mat, geo, x, y, z, rot) { var m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); if (rot) m.rotation.set(rot[0], rot[1], rot[2]); m.castShadow = SHADOWS; m.receiveShadow = SHADOWS; root.add(m); return m; }
+    add(dark, new THREE.BoxGeometry(1.7, 0.25, 5.2), 0, 0.55, 0);                 // frame
+    add(blue, new THREE.BoxGeometry(2.0, 0.75, 1.6), 0, 0.98, 1.85);              // hood / front
+    add(blue, new THREE.BoxGeometry(2.0, 0.8, 1.55), 0, 1.0, -0.05);              // cab lower
+    add(glass, new THREE.BoxGeometry(1.86, 0.62, 1.4), 0, 1.68, -0.1);            // greenhouse
+    add(blue, new THREE.BoxGeometry(1.92, 0.08, 1.5), 0, 2.02, -0.1);             // roof
+    [-1.0, 1.0].forEach(function (s) {
+      add(blue, new THREE.BoxGeometry(0.08, 0.6, 1.9), s * 0.96, 0.95, -1.7);    // bed sides
+    });
+    add(blue, new THREE.BoxGeometry(2.0, 0.6, 0.08), 0, 0.95, -2.62);             // tailgate
+    add(dark, new THREE.BoxGeometry(1.86, 0.05, 1.8), 0, 0.68, -1.7);             // bed floor
+    add(chrome, new THREE.BoxGeometry(2.02, 0.22, 0.12), 0, 0.62, 2.68);          // front bumper
+    add(chrome, new THREE.BoxGeometry(2.02, 0.22, 0.12), 0, 0.62, -2.7);          // rear bumper
+    var wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.28, 18);
+    [[-0.92, 1.7], [0.92, 1.7], [-0.92, -1.75], [0.92, -1.75]].forEach(function (w) {
+      add(dark, wheelGeo, w[0], 0.4, w[1], [0, 0, Math.PI / 2]);
+      add(chrome, new THREE.CylinderGeometry(0.2, 0.2, 0.29, 12), w[0], 0.4, w[1], [0, 0, Math.PI / 2]);
+    });
+    [0.72, -0.72].forEach(function (x) { add(new THREE.MeshStandardMaterial({ color: 0xfff7d6, emissive: 0x555030, roughness: 0.2 }), new THREE.BoxGeometry(0.36, 0.18, 0.05), x, 1.02, 2.66); });
+    var ring = new THREE.Mesh(sharedGeo('selRingTruck', function () { return new THREE.PlaneGeometry(7.2, 7.2); }), MAT.selectRing.clone());
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.03; ring.visible = false;
+    ring.userData.ownMaterial = true;
+    root.add(ring);
+    root.userData.ring = ring;
+    var sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture(e.name), depthTest: true, transparent: true }));
+    sprite.scale.set(2.0, 0.5, 1); sprite.position.set(0, 2.8, 0); sprite.visible = labelsVisible;
+    root.add(sprite);
+    root.userData.label = sprite;
+    root.userData.speed = 0; root.userData.steer = 0;
+    return root;
+  }
+  Registry.registerType('pickup', {
+    label: 'Pickup', category: 'vehicles', movable: true,
+    footprint: { length: 5.4, width: 2.0 },
+    defaultState: {},
+    build: buildPickup,
+    // drivable interface for future units (pump trailers etc.):
+    drivable: true,
+    drive: {
+      seatOffset: [-0.45, 1.62, -0.2],  // driver eye position in local frame
+      doorOffset: [-1.6, 0, 0.1],        // where the worker stands to enter (driver side)
+      exitOffset: [-2.3, 0, 0.1],
+      driveParams: { wheelbase: 3.4, maxSpeed: 14, maxReverse: 4, accel: 3.2, brake: 7, drag: 0.6, maxSteer: 0.55, radius: 1.5, halfLength: 2.7 }
+    },
+    afterAdd: function (e) { e.position[1] = groundHeightAt(e.position[0], e.position[2]); Registry.sync(e); }
+  });
+
+  // ---------- collision ----------
+  // circle/AABB colliders in XZ. Static ones are built once; registry ones are dynamic.
+  var staticColliders = [];
+  (function () {
+    var off = BERM_OUT + 1.2, xE = PAD_HX + off, zE = PAD_HZ + off;
+    var gap = LEASE.leaseRoad.width / 2 + 1.2;
+    function seg(x0, z0, x1, z1) { staticColliders.push({ kind: 'seg', x0: x0, z0: z0, x1: x1, z1: z1, r: 0.08 }); }
+    seg(-xE, -zE, xE, -zE);
+    seg(-xE, zE, -gap, zE); seg(gap, zE, xE, zE);
+    seg(-xE, -zE, -xE, zE); seg(xE, -zE, xE, zE);
+    // containment berm walls
+    staticColliders.push({ kind: 'box', x: -100, z: -86, hx: 16.4, hz: 0.4 });
+    staticColliders.push({ kind: 'box', x: -100, z: -66, hx: 16.4, hz: 0.4 });
+    staticColliders.push({ kind: 'box', x: -116, z: -76, hx: 0.4, hz: 10.4 });
+    staticColliders.push({ kind: 'box', x: -84, z: -76, hx: 0.4, hz: 10.4 });
+    [[-114, -84], [114, -84], [-114, 84], [114, 84]].forEach(function (s) { staticColliders.push({ kind: 'box', x: s[0], z: s[1], hx: 1.6, hz: 0.9 }); });
+    staticColliders.push({ kind: 'box', x: 17, z: 113.5, hx: 0.65, hz: 2.2 });
+    staticColliders.push({ kind: 'box', x: 24, z: 118, hx: 3.9, hz: 1.35 });
+    staticColliders.push({ kind: 'circle', x: -(LEASE.leaseRoad.width / 2 + 5), z: LEASE.entrance.z + 20, r: 0.2 });
+    treeColliders.forEach(function (t) { staticColliders.push({ kind: 'circle', x: t[0], z: t[1], r: t[2] }); });
+  })();
+
+  function entityColliders(ignoreId) {
+    var out = [];
+    Registry.list().forEach(function (e) {
+      if (e.id === ignoreId) return;
+      if (!e.obj.visible) return; // e.g. the driver sitting inside a vehicle
+      var def = Registry.types[e.type];
+      if (def.category === 'people') { out.push({ kind: 'circle', x: e.position[0], z: e.position[2], r: 0.3 }); return; }
+      if (e.type === 'wellhead') { out.push({ kind: 'box', x: e.position[0], z: e.position[2], hx: 1.8, hz: 1.8, ry: e.rotationY }); return; }
+      if (def.footprint) {
+        out.push({ kind: 'box', x: e.position[0], z: e.position[2], hx: def.footprint.width / 2, hz: def.footprint.length / 2, ry: e.rotationY });
+      }
+    });
+    return out;
+  }
+  function pushOutCircle(px, pz, pr, cx, cz, cr) {
+    var dx = px - cx, dz = pz - cz, d = Math.hypot(dx, dz), min = pr + cr;
+    if (d >= min) return null;
+    if (d < 1e-5) return [cx + min, cz];
+    return [cx + dx / d * min, cz + dz / d * min];
+  }
+  function resolveCollisions(x, z, radius, ignoreId, extraStatic) {
+    var cols = staticColliders.concat(entityColliders(ignoreId));
+    for (var iter = 0; iter < 3; iter++) {
+      for (var i = 0; i < cols.length; i++) {
+        var c = cols[i], res = null;
+        if (c.kind === 'circle') {
+          if (Math.abs(c.x - x) > c.r + radius + 1 || Math.abs(c.z - z) > c.r + radius + 1) continue;
+          res = pushOutCircle(x, z, radius, c.x, c.z, c.r);
+        } else if (c.kind === 'seg') {
+          var vx = c.x1 - c.x0, vz = c.z1 - c.z0, L2 = vx * vx + vz * vz;
+          var t = L2 > 0 ? Math.max(0, Math.min(1, ((x - c.x0) * vx + (z - c.z0) * vz) / L2)) : 0;
+          res = pushOutCircle(x, z, radius, c.x0 + vx * t, c.z0 + vz * t, c.r);
+        } else {
+          var ry = THREE.MathUtils.degToRad(c.ry || 0), cs = Math.cos(ry), sn = Math.sin(ry);
+          var lx = (x - c.x) * cs - (z - c.z) * sn, lz = (x - c.x) * sn + (z - c.z) * cs;
+          var ex = c.hx + radius, ez = c.hz + radius;
+          if (Math.abs(lx) < ex && Math.abs(lz) < ez) {
+            var px = ex - Math.abs(lx), pz = ez - Math.abs(lz);
+            if (px < pz) lx = lx >= 0 ? ex : -ex; else lz = lz >= 0 ? ez : -ez;
+            res = [c.x + lx * cs + lz * sn, c.z - lx * sn + lz * cs];
+          }
+        }
+        if (res) { x = res[0]; z = res[1]; }
+      }
+    }
+    x = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, x));
+    z = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, z));
+    return [x, z];
+  }
+  function moveWithCollision(e, nx, nz, radius) {
+    // sub-step long moves so fast frames can't tunnel through thin obstacles (fence wires)
+    var sx = e.position[0], sz = e.position[2];
+    var dist = Math.hypot(nx - sx, nz - sz);
+    var steps = Math.max(1, Math.ceil(dist / 0.25));
+    // carry the resolved position forward between sub-steps (restarting from the start point let it tunnel)
+    var cx = sx, cz = sz, r = [sx, sz];
+    for (var i = 1; i <= steps; i++) {
+      cx += (nx - sx) / steps; cz += (nz - sz) / steps;
+      r = resolveCollisions(cx, cz, radius, e.id);
+      cx = r[0]; cz = r[1];
+    }
+    e.position[0] = r[0]; e.position[2] = r[1];
+    e.position[1] = groundHeightAt(r[0], r[1]);
+    Registry.sync(e);
+  }
+
+  // ---------- person-mode state ----------
+  var pm = {
+    mode: 'orbit',          // orbit | first | third
+    workerId: null,
+    vehicleId: null,        // driving this vehicle
+    yaw: 0, pitch: 0,
+    run: false,
+    joy: { x: 0, y: 0, active: false },
+    keys: {},
+    walkArm: false,
+    follow: false
+  };
+  function controlledWorker() { return pm.workerId ? Registry.entities[pm.workerId] : null; }
+
+  // UI elements
+  function mkEl(tag, id, cls, html) {
+    var el = document.createElement(tag); if (id) el.id = id; if (cls) el.className = cls; if (html) el.innerHTML = html;
+    document.body.appendChild(el); return el;
+  }
+  var pmStyle = document.createElement('style');
+  pmStyle.textContent =
+    '#joy-base{position:fixed;left:22px;bottom:calc(max(14px, env(safe-area-inset-bottom)) + 10px);width:124px;height:124px;border-radius:50%;' +
+    'background:rgba(15,23,42,0.45);border:2px solid rgba(147,197,253,0.55);z-index:30;display:none;touch-action:none;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}' +
+    '#joy-knob{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;background:rgba(21,73,159,0.9);border:2px solid #bfdbfe;box-shadow:0 4px 12px rgba(0,0,0,0.4)}' +
+    '#pm-bar{position:fixed;right:10px;bottom:calc(max(14px, env(safe-area-inset-bottom)) + 14px);z-index:30;display:none;flex-direction:column;gap:8px;align-items:flex-end}' +
+    '#pm-bar .btn{min-width:96px;justify-content:center}' +
+    '#enter-prompt{position:fixed;left:50%;top:58%;transform:translate(-50%,-50%);z-index:31;display:none}' +
+    '#enter-prompt .btn{min-height:44px;font-size:14px;padding:10px 18px}' +
+    '#pm-status{position:fixed;left:50%;transform:translateX(-50%);top:calc(max(8px, env(safe-area-inset-top)) + 46px);z-index:25;display:none;' +
+    'background:rgba(15,23,42,0.6);color:#e2e8f0;font-size:11.5px;font-weight:700;padding:6px 12px;border-radius:9999px;pointer-events:none;white-space:nowrap}' +
+    'body.person-mode .dock, body.person-mode .view-bar, body.person-mode #status-pill, body.person-mode .title-pill{display:none !important}' +
+    'body.person-mode #joy-base{display:block} body.person-mode #pm-bar{display:flex} body.person-mode #pm-status{display:block}';
+  document.head.appendChild(pmStyle);
+  var joyBase = mkEl('div', 'joy-base', '', '<div id="joy-knob"></div>');
+  var joyKnob = joyBase.firstChild;
+  var pmBar = mkEl('div', 'pm-bar', '',
+    '<button class="btn btn-sm" id="btn-pm-mode" type="button">View: 3rd</button>' +
+    '<button class="btn btn-sm" id="btn-pm-run" type="button">Run: OFF</button>' +
+    '<button class="btn btn-sm" id="btn-pm-exitveh" type="button" style="display:none">Exit Vehicle</button>' +
+    '<button class="btn btn-sm btn-danger" id="btn-pm-exit" type="button">Exit</button>');
+  var enterPrompt = mkEl('div', 'enter-prompt', '', '<button class="btn btn-primary" id="btn-enter" type="button">Enter</button>');
+  var pmStatus = mkEl('div', 'pm-status');
+
+  // orbit-mode buttons for workers
+  var btnAddWorker = document.createElement('button');
+  btnAddWorker.className = 'btn'; btnAddWorker.id = 'btn-add-worker'; btnAddWorker.type = 'button'; btnAddWorker.textContent = '+ Add Worker';
+  $('btn-add').parentNode.insertBefore(btnAddWorker, $('btn-row14'));
+  function selBtn(id, text) {
+    var b = document.createElement('button'); b.className = 'btn btn-sm hidden'; b.id = id; b.type = 'button'; b.textContent = text;
+    $('sel-row').insertBefore(b, $('btn-deselect')); return b;
+  }
+  var btnWalk = selBtn('btn-walk', 'Walk');
+  var btnFollow = selBtn('btn-follow', 'Follow: OFF');
+  var btnPerson = selBtn('btn-person', '1st Person');
+  var btnThird = selBtn('btn-third', '3rd Person');
+
+  function refreshWorkerButtons() {
+    var e = selected();
+    var isW = !!(e && Registry.types[e.type].category === 'people');
+    btnWalk.classList.toggle('hidden', !isW);
+    btnFollow.classList.toggle('hidden', !isW);
+    btnPerson.classList.toggle('hidden', !isW);
+    btnThird.classList.toggle('hidden', !isW);
+    btnWalk.classList.toggle('on', pm.walkArm && isW);
+    btnWalk.textContent = pm.walkArm && isW ? 'Tap destination…' : 'Walk';
+    btnFollow.classList.toggle('on', pm.follow);
+    btnFollow.textContent = 'Follow: ' + (pm.follow ? 'ON' : 'OFF');
+  }
+
+  // ---------- placement ----------
+  function setPlacingWorker(on) {
+    state.placingWorker = on;
+    if (on) setPlacing(false);
+    btnAddWorker.classList.toggle('armed', on);
+    btnAddWorker.classList.toggle('btn-primary', on);
+    btnAddWorker.textContent = on ? 'Cancel Worker' : '+ Add Worker';
+    if (on) {
+      setSelected(null);
+      $('hint').textContent = 'Tap anywhere on the pad, roads or terrain to place a worker';
+      $('hint').classList.add('show');
+    } else if (!state.placing) $('hint').classList.remove('show');
+  }
+  btnAddWorker.addEventListener('click', function () { setPlacingWorker(!state.placingWorker); });
+  $('btn-add').addEventListener('click', function () { if (state.placingWorker) setPlacingWorker(false); });
+
+  function addWorker(x, z, opts) {
+    opts = opts || {};
+    var e = Registry.add('worker', { id: opts.id, name: opts.name || nextWorkerName(), position: [x, 0, z], rotationY: opts.rotationY || 0 });
+    scheduleSave();
+    return e;
+  }
+  function ensureTestPickup() {
+    if (Registry.list('pickup').length) return;
+    Registry.add('pickup', { id: 'pickup_test', name: 'Test Pickup', position: [16, 0, 22], rotationY: 180 });
+  }
+
+  // ---------- selection hooks ----------
+  var _setSelected = setSelected;
+  setSelected = function (id) {
+    _setSelected(id);
+    var e = selected();
+    if (pm.walkArm && (!e || Registry.types[e.type].category !== 'people')) pm.walkArm = false;
+    if (e && Registry.types[e.type].category === 'people') pm.workerId = e.id;
+    refreshWorkerButtons();
+  };
+  var _updateLabel = updateLabel;
+  updateLabel = function (e) {
+    _updateLabel(e);
+  };
+
+  btnWalk.addEventListener('click', function () {
+    var e = selected(); if (!e || Registry.types[e.type].category !== 'people') return;
+    pm.walkArm = !pm.walkArm;
+    refreshWorkerButtons();
+    if (pm.walkArm) { $('hint').textContent = 'Tap where ' + e.name + ' should walk'; $('hint').classList.add('show'); }
+    else $('hint').classList.remove('show');
+  });
+  btnFollow.addEventListener('click', function () { pm.follow = !pm.follow; refreshWorkerButtons(); });
+  btnPerson.addEventListener('click', function () { enterPersonMode('first'); });
+  btnThird.addEventListener('click', function () { enterPersonMode('third'); });
+
+  // long-press on the selected worker arms walk mode
+  var lpTimer = null, lpStart = null;
+  glCanvas.addEventListener('pointerdown', function (ev) {
+    if (pm.mode !== 'orbit') return;
+    lpStart = { x: ev.clientX, y: ev.clientY };
+    clearTimeout(lpTimer);
+    lpTimer = setTimeout(function () {
+      if (!lpStart) return;
+      var hit = pickAny(lpStart.x, lpStart.y);
+      if (hit && hit.id === state.selectedId && Registry.entities[hit.id] && Registry.types[Registry.entities[hit.id].type].category === 'people') {
+        pm.walkArm = true; refreshWorkerButtons();
+        $('hint').textContent = 'Tap where ' + Registry.entities[hit.id].name + ' should walk'; $('hint').classList.add('show');
+        gesture = null; // swallow the release tap
+      }
+    }, 550);
+  });
+  glCanvas.addEventListener('pointermove', function (ev) {
+    if (lpStart && Math.hypot(ev.clientX - lpStart.x, ev.clientY - lpStart.y) > 8) { clearTimeout(lpTimer); lpStart = null; }
+  });
+  ['pointerup', 'pointercancel'].forEach(function (n) { glCanvas.addEventListener(n, function () { clearTimeout(lpTimer); lpStart = null; }); });
+
+  // pick wells AND workers/vehicles
+  var _pickEntity = pickEntity;
+  function pickAny(cx, cy) {
+    setRay(cx, cy);
+    var objs = Registry.list().filter(function (e) { return e.obj.visible; }).map(function (e) { return e.obj; });
+    var hits = raycaster.intersectObjects(objs, true);
+    for (var i = 0; i < hits.length; i++) {
+      var o = hits[i].object;
+      if (o.isSprite) continue;
+      var valve = null, p = o;
+      while (p) { if (p.userData && p.userData.valve) { valve = p.userData.valve; break; } p = p.parent; }
+      return { id: o.userData.entityId, valve: valve };
+    }
+    var best = null, bestD = 30;
+    var r = glCanvas.getBoundingClientRect();
+    Registry.list().forEach(function (w) {
+      if (!w.obj.visible) return;
+      var v = new THREE.Vector3(w.position[0], w.type === 'wellhead' ? 1.5 : 1.0, w.position[2]).project(camera);
+      if (v.z > 1) return;
+      var sx = r.left + (v.x + 1) / 2 * r.width, sy = r.top + (1 - v.y) / 2 * r.height;
+      var d = Math.hypot(sx - cx, sy - cy);
+      if (d < bestD) { bestD = d; best = w; }
+    });
+    return best ? { id: best.id, valve: null } : null;
+  }
+
+  // ---------- orbit-mode tap handling for workers ----------
+  function orbitTap(cx, cy) {
+    if (state.placingWorker) {
+      var gp = groundPoint(cx, cy);
+      if (!gp || !inWorld(gp.x, gp.z)) { toast('Tap inside the mapped area to place a worker.', true); return true; }
+      var x = Math.round(gp.x * 10) / 10, z = Math.round(gp.z * 10) / 10;
+      var rr = resolveCollisions(x, z, WORKER_R, null);
+      var e = addWorker(rr[0], rr[1]);
+      setPlacingWorker(false);
+      setSelected(e.id);
+      toast(e.name + ' placed at X ' + rr[0].toFixed(1) + ' m, Z ' + rr[1].toFixed(1) + ' m');
+      return true;
+    }
+    if (pm.walkArm) {
+      var w = selected();
+      var g2 = groundPoint(cx, cy);
+      var hit = pickAny(cx, cy);
+      if (hit && w && hit.id !== w.id && Registry.types[Registry.entities[hit.id].type].category === 'people') { setSelected(hit.id); return true; }
+      if (w && g2 && inWorld(g2.x, g2.z)) {
+        w.obj.userData.walk = { x: g2.x, z: g2.z };
+        pm.walkArm = false; refreshWorkerButtons(); $('hint').classList.remove('show');
+        return true;
+      }
+    }
+    var h = pickAny(cx, cy);
+    if (h) {
+      var ent = Registry.entities[h.id];
+      if (h.valve && state.selectedId === h.id) { toggleValve(ent, h.valve); return true; }
+      setSelected(h.id);
+      if (h.valve) toggleValve(ent, h.valve);
+      return true;
+    }
+    setSelected(null);
+    return true;
+  }
+
+  // ---------- person mode enter/exit ----------
+  function enterPersonMode(mode) {
+    var w = selected();
+    if (!w || Registry.types[w.type].category !== 'people') w = controlledWorker() || workers()[0];
+    if (!w) { toast('Add a worker first ("+ Add Worker").', true); return; }
+    pm.workerId = w.id;
+    pm.mode = mode;
+    pm.walkArm = false;
+    setPlacing(false); setPlacingWorker(false);
+    pm.yaw = THREE.MathUtils.degToRad(w.rotationY);
+    pm.pitch = mode === 'first' ? 0 : -0.18;
+    document.body.classList.add('person-mode');
+    controls.goal = null;
+    updatePersonUI();
+  }
+  function exitPersonMode() {
+    if (pm.vehicleId) exitVehicle();
+    pm.mode = 'orbit';
+    document.body.classList.remove('person-mode');
+    pm.joy.x = pm.joy.y = 0; joyKnob.style.transform = '';
+    var w = controlledWorker();
+    if (w) {
+      setSelected(w.id);
+      controls.target.set(w.position[0], 1, w.position[2]);
+      controls.radius = 40; controls.phi = 1.0; controls.theta = pm.yaw + Math.PI;
+    }
+    camera.fov = (window.innerHeight > window.innerWidth) ? 62 : 50;
+    camera.updateProjectionMatrix();
+  }
+  function cycleMode() {
+    pm.mode = pm.mode === 'first' ? 'third' : 'first';
+    if (pm.mode === 'third' && pm.pitch > -0.05) pm.pitch = -0.18;
+    updatePersonUI();
+  }
+  function updatePersonUI() {
+    $('btn-pm-mode').textContent = pm.mode === 'first' ? 'View: 1st' : 'View: 3rd';
+    $('btn-pm-run').textContent = pm.vehicleId ? 'Drive' : 'Run: ' + (pm.run ? 'ON' : 'OFF');
+    $('btn-pm-run').classList.toggle('on', pm.run && !pm.vehicleId);
+    $('btn-pm-exitveh').style.display = pm.vehicleId ? '' : 'none';
+    var w = controlledWorker();
+    pmStatus.textContent = (pm.vehicleId ? 'Driving ' + (Registry.entities[pm.vehicleId] || {}).name : (w ? w.name : '')) +
+      (pm.mode === 'first' ? ' • 1st person' : ' • 3rd person') + (isMobile ? '' : ' • WASD / arrows, Shift = run, drag = look');
+  }
+  $('btn-pm-mode').addEventListener('click', cycleMode);
+  $('btn-pm-exit').addEventListener('click', exitPersonMode);
+  $('btn-pm-run').addEventListener('click', function () { if (pm.vehicleId) return; pm.run = !pm.run; updatePersonUI(); });
+  $('btn-pm-exitveh').addEventListener('click', function () { exitVehicle(); });
+  $('btn-enter').addEventListener('click', function () { if (nearDrivable) enterVehicle(nearDrivable.vehicle); });
+
+  // joystick
+  var joyPointer = null;
+  function joyUpdate(cx, cy) {
+    var r = joyBase.getBoundingClientRect();
+    var dx = cx - (r.left + r.width / 2), dy = cy - (r.top + r.height / 2);
+    var max = r.width / 2 - 10, d = Math.hypot(dx, dy);
+    if (d > max) { dx *= max / d; dy *= max / d; }
+    joyKnob.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+    pm.joy.x = dx / max; pm.joy.y = -dy / max;
+  }
+  joyBase.addEventListener('pointerdown', function (ev) {
+    ev.preventDefault(); ev.stopPropagation();
+    joyPointer = ev.pointerId;
+    try { joyBase.setPointerCapture(ev.pointerId); } catch (e) {}
+    pm.joy.active = true; joyUpdate(ev.clientX, ev.clientY);
+  });
+  joyBase.addEventListener('pointermove', function (ev) { if (ev.pointerId === joyPointer) { ev.preventDefault(); joyUpdate(ev.clientX, ev.clientY); } });
+  function joyEnd(ev) {
+    if (ev.pointerId !== joyPointer) return;
+    joyPointer = null; pm.joy.active = false; pm.joy.x = pm.joy.y = 0; joyKnob.style.transform = '';
+  }
+  joyBase.addEventListener('pointerup', joyEnd);
+  joyBase.addEventListener('pointercancel', joyEnd);
+
+  // look drag (person mode) on the canvas
+  var lookPtr = null;
+  glCanvas.addEventListener('pointerdown', function (ev) {
+    if (pm.mode === 'orbit') return;
+    if (lookPtr === null) lookPtr = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+  }, true);
+  glCanvas.addEventListener('pointermove', function (ev) {
+    if (pm.mode === 'orbit' || !lookPtr || lookPtr.id !== ev.pointerId) return;
+    var dx = ev.clientX - lookPtr.x, dy = ev.clientY - lookPtr.y;
+    lookPtr.x = ev.clientX; lookPtr.y = ev.clientY;
+    pm.yaw -= dx * 0.005;
+    pm.pitch -= dy * 0.004 * (pm.mode === 'first' ? 1 : 1);
+    var lim = pm.mode === 'first' ? 1.2 : 1.1;
+    pm.pitch = Math.max(pm.mode === 'first' ? -1.2 : -0.2, Math.min(lim, pm.pitch));
+  }, true);
+  ['pointerup', 'pointercancel'].forEach(function (n) {
+    glCanvas.addEventListener(n, function (ev) { if (lookPtr && lookPtr.id === ev.pointerId) lookPtr = null; }, true);
+  });
+
+  window.addEventListener('keydown', function (ev) {
+    var t = ev.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    pm.keys[ev.code] = true;
+    if (pm.mode !== 'orbit' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].indexOf(ev.code) >= 0) ev.preventDefault();
+    if (pm.mode !== 'orbit' && ev.code === 'KeyE') { if (pm.vehicleId) exitVehicle(); else if (nearDrivable) enterVehicle(nearDrivable.vehicle); }
+    if (pm.mode !== 'orbit' && ev.code === 'Escape') exitPersonMode();
+  });
+  window.addEventListener('keyup', function (ev) { pm.keys[ev.code] = false; });
+  window.addEventListener('blur', function () { pm.keys = {}; });
+
+  function inputVector() {
+    var x = pm.joy.x, y = pm.joy.y;
+    var k = pm.keys;
+    if (k.KeyW || k.ArrowUp) y += 1;
+    if (k.KeyS || k.ArrowDown) y -= 1;
+    if (k.KeyA || k.ArrowLeft) x -= 1;
+    if (k.KeyD || k.ArrowRight) x += 1;
+    var l = Math.hypot(x, y);
+    if (l > 1) { x /= l; y /= l; }
+    return [x, y, l > 1 ? 1 : l];
+  }
+
+  // ---------- drivable prompt / enter / exit ----------
+  var nearDrivable = null;
+  function doorWorld(v) {
+    var d = Registry.types[v.type].drive.doorOffset;
+    var ry = THREE.MathUtils.degToRad(v.rotationY);
+    return [v.position[0] + d[0] * Math.cos(ry) + d[2] * Math.sin(ry), v.position[2] - d[0] * Math.sin(ry) + d[2] * Math.cos(ry)];
+  }
+  function localToWorld(v, off) {
+    var ry = THREE.MathUtils.degToRad(v.rotationY);
+    return [v.position[0] + off[0] * Math.cos(ry) + off[2] * Math.sin(ry), v.position[2] - off[0] * Math.sin(ry) + off[2] * Math.cos(ry)];
+  }
+  function updateEnterPrompt() {
+    nearDrivable = null;
+    var w = pm.mode !== 'orbit' ? controlledWorker() : null;
+    if (w && !pm.vehicleId) {
+      var best = 3.0;
+      Registry.list().forEach(function (v) {
+        if (!Registry.types[v.type].drivable) return;
+        var d = doorWorld(v);
+        var dist = Math.hypot(d[0] - w.position[0], d[1] - w.position[2]);
+        if (dist < best) { best = dist; nearDrivable = { vehicle: v }; }
+      });
+    }
+    if (nearDrivable) {
+      enterPrompt.style.display = 'block';
+      $('btn-enter').textContent = 'Enter ' + nearDrivable.vehicle.name + (isMobile ? '' : ' (E)');
+    } else enterPrompt.style.display = 'none';
+  }
+  function enterVehicle(v) {
+    var w = controlledWorker(); if (!w || !v) return;
+    pm.vehicleId = v.id;
+    v.obj.userData.speed = 0;
+    w.obj.visible = false;
+    w.obj.userData.walk = null;
+    pm.yaw = THREE.MathUtils.degToRad(v.rotationY);
+    enterPrompt.style.display = 'none';
+    updatePersonUI();
+    toast('Entered ' + v.name + '. Joystick up = throttle, left/right = steer' + (isMobile ? '' : ' (W/S throttle, A/D steer)'));
+  }
+  function exitVehicle() {
+    var v = Registry.entities[pm.vehicleId];
+    var w = controlledWorker();
+    pm.vehicleId = null;
+    if (v) v.obj.userData.speed = 0;
+    if (w) {
+      w.obj.visible = true;
+      if (v) {
+        var p = localToWorld(v, Registry.types[v.type].drive.exitOffset);
+        var rr = resolveCollisions(p[0], p[1], WORKER_R, w.id);
+        w.position[0] = rr[0]; w.position[2] = rr[1];
+        w.rotationY = v.rotationY;
+      }
+      w.position[1] = groundHeightAt(w.position[0], w.position[2]);
+      Registry.sync(w);
+      pm.yaw = THREE.MathUtils.degToRad(w.rotationY);
+      scheduleSave();
+    }
+    updatePersonUI();
+  }
+
+  // ---------- per-frame updates ----------
+  function turnToward(e, targetDeg, dt, rate) {
+    var d = ((targetDeg - e.rotationY + 540) % 360) - 180;
+    var step = rate * dt;
+    if (Math.abs(d) <= step) e.rotationY = targetDeg; else e.rotationY += Math.sign(d) * step;
+    e.rotationY = (e.rotationY % 360 + 360) % 360;
+  }
+  function animateWorkerBody(w, dt, moving, running) {
+    var holder = w.obj.userData.modelHolder;
+    var mixer = w.obj.userData.mixer;
+    if (mixer) {
+      var acts = w.obj.userData.actions;
+      var walk = findClip(acts, running ? ['run'] : ['walk']) || findClip(acts, ['walk', 'run']);
+      var idle = findClip(acts, ['idle', 'stand']);
+      if (walk) {
+        if (moving && !walk.isRunning()) { walk.reset().play(); if (idle) idle.fadeOut(0.2); }
+        if (!moving && walk.isRunning()) { walk.fadeOut(0.2); if (idle) idle.reset().fadeIn(0.2).play(); }
+      }
+      mixer.update(dt);
+      holder.position.y = 0;
+      return;
+    }
+    if (moving) {
+      w.obj.userData.phase += dt * (running ? 13 : 8.5);
+      holder.position.y = Math.abs(Math.sin(w.obj.userData.phase)) * (running ? 0.06 : 0.035);
+      holder.rotation.z = Math.sin(w.obj.userData.phase) * 0.025;
+    } else {
+      holder.position.y *= 0.8; holder.rotation.z *= 0.8;
+    }
+  }
+
+  function updateTapWalks(dt) {
+    workers().forEach(function (w) {
+      var dest = w.obj.userData.walk;
+      if (!dest) return;
+      if (pm.mode !== 'orbit' && w.id === pm.workerId) { w.obj.userData.walk = null; return; }
+      var dx = dest.x - w.position[0], dz = dest.z - w.position[2], d = Math.hypot(dx, dz);
+      if (d < 0.08) { w.obj.userData.walk = null; animateWorkerBody(w, dt, false); scheduleSave(); return; }
+      var step = Math.min(d, WALK_SPEED * dt);
+      turnToward(w, THREE.MathUtils.radToDeg(Math.atan2(dx, dz)), dt, 360);
+      var ox = w.position[0], oz = w.position[2];
+      moveWithCollision(w, ox + dx / d * step, oz + dz / d * step, WORKER_R);
+      var moved = Math.hypot(w.position[0] - ox, w.position[2] - oz);
+      w.obj.userData.stuck = moved < step * 0.2 ? (w.obj.userData.stuck || 0) + dt : 0;
+      if (w.obj.userData.stuck > 1.0) { w.obj.userData.walk = null; w.obj.userData.stuck = 0; }
+      animateWorkerBody(w, dt, true, false);
+      Registry.sync(w);
+    });
+  }
+
+  function updateControlled(dt) {
+    if (pm.mode === 'orbit') return;
+    var inp = inputVector();
+    if (pm.vehicleId) { updateDriving(dt, inp); return; }
+    var w = controlledWorker(); if (!w) return;
+    var mag = Math.hypot(inp[0], inp[1]);
+    var running = pm.run || pm.keys.ShiftLeft || pm.keys.ShiftRight;
+    if (mag > 0.08) {
+      // camera-relative: forward is the look direction (sin yaw, cos yaw)? yaw 0 looks toward -Z in three camera convention.
+      // We define look direction = (sin yaw, 0, cos yaw) so it matches worker facing +Z at rotation 0... see camera code.
+      var fx = Math.sin(pm.yaw), fz = Math.cos(pm.yaw);
+      var rx = -Math.cos(pm.yaw), rz = Math.sin(pm.yaw);
+      // screen right when looking along (sin yaw, cos yaw): right = (-cos yaw, sin yaw)? check: forward (0,1) -> right (-1,0). yes.
+      var mx = fx * inp[1] + rx * inp[0], mz = fz * inp[1] + rz * inp[0];
+      var ml = Math.hypot(mx, mz) || 1;
+      var speed = (running ? RUN_SPEED : WALK_SPEED) * Math.min(1, mag);
+      var step = speed * dt;
+      moveWithCollision(w, w.position[0] + mx / ml * step, w.position[2] + mz / ml * step, WORKER_R);
+      turnToward(w, THREE.MathUtils.radToDeg(Math.atan2(mx, mz)), dt, 540);
+      Registry.sync(w);
+      animateWorkerBody(w, dt, true, running);
+      pm.movingSave = true;
+    } else {
+      animateWorkerBody(w, dt, false);
+      if (pm.movingSave) { pm.movingSave = false; scheduleSave(); }
+    }
+  }
+
+  function updateDriving(dt, inp) {
+    var v = Registry.entities[pm.vehicleId];
+    if (!v) { pm.vehicleId = null; return; }
+    var P = Registry.types[v.type].drive.driveParams;
+    var u = v.obj.userData;
+    var throttle = inp[1], steerIn = inp[0];
+    if (throttle > 0.05) {
+      if (u.speed < 0) u.speed = Math.min(0, u.speed + P.brake * dt);
+      else u.speed += P.accel * throttle * dt;
+    } else if (throttle < -0.05) {
+      if (u.speed > 0.1) u.speed = Math.max(0, u.speed - P.brake * dt);
+      else u.speed += P.accel * 0.6 * throttle * dt;
+    } else {
+      var drag = P.drag * 2 * dt;
+      if (Math.abs(u.speed) <= drag) u.speed = 0; else u.speed -= Math.sign(u.speed) * drag;
+    }
+    u.speed = Math.max(-P.maxReverse, Math.min(P.maxSpeed, u.speed));
+    var targetSteer = -steerIn * P.maxSteer; // joystick right -> turn right
+    u.steer += (targetSteer - u.steer) * (1 - Math.exp(-dt * 6));
+    var h = THREE.MathUtils.degToRad(v.rotationY);
+    h += (u.speed / P.wheelbase) * Math.tan(u.steer) * dt;
+    v.rotationY = (THREE.MathUtils.radToDeg(h) % 360 + 360) % 360;
+    var nx = v.position[0] + Math.sin(h) * u.speed * dt;
+    var nz = v.position[2] + Math.cos(h) * u.speed * dt;
+    // collide using a circle at the vehicle centre plus radius covering width; check both axles
+    var fx = Math.sin(h), fz = Math.cos(h);
+    var blocked = false;
+    var pts = [[nx + fx * 1.6, nz + fz * 1.6], [nx - fx * 1.6, nz - fz * 1.6]];
+    for (var i = 0; i < pts.length; i++) {
+      var rr = resolveCollisions(pts[i][0], pts[i][1], 1.15, v.id);
+      if (Math.hypot(rr[0] - pts[i][0], rr[1] - pts[i][1]) > 0.01) blocked = true;
+    }
+    if (!blocked) { v.position[0] = nx; v.position[2] = nz; }
+    else u.speed = 0;
+    v.position[0] = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, v.position[0]));
+    v.position[2] = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, v.position[2]));
+    v.position[1] = groundHeightAt(v.position[0], v.position[2]);
+    Registry.sync(v);
+    var w = controlledWorker();
+    if (w) { w.position[0] = v.position[0]; w.position[2] = v.position[2]; w.position[1] = v.position[1]; w.rotationY = v.rotationY; }
+    pm.movingSave = true;
+  }
+
+  var camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
+  function updatePersonCamera(dt) {
+    if (pm.mode === 'orbit') {
+      // follow option in orbit view
+      if (pm.follow) {
+        var f = selected();
+        if (f && Registry.types[f.type].category === 'people') {
+          var k = 1 - Math.exp(-dt * 4);
+          if (!controls.goal) {
+            controls.target.x += (f.position[0] - controls.target.x) * k;
+            controls.target.z += (f.position[2] - controls.target.z) * k;
+          }
+        }
+      }
+      workers().forEach(function (w) { if (w.obj.userData.model) w.obj.userData.model.visible = true; });
+      return;
+    }
+    var first = pm.mode === 'first';
+    var cp = Math.cos(pm.pitch), sp = Math.sin(pm.pitch);
+    var dir = new THREE.Vector3(Math.sin(pm.yaw) * cp, sp, Math.cos(pm.yaw) * cp);
+    var subject, gy;
+    if (pm.vehicleId && Registry.entities[pm.vehicleId]) {
+      var v = Registry.entities[pm.vehicleId];
+      subject = v;
+      if (first) {
+        var seat = localToWorld(v, Registry.types[v.type].drive.seatOffset);
+        camPos.set(seat[0], v.position[1] + Registry.types[v.type].drive.seatOffset[1], seat[1]);
+        camLook.copy(camPos).add(dir);
+      } else {
+        gy = v.position[1];
+        var dist = 10;
+        camLook.set(v.position[0], gy + 1.6, v.position[2]);
+        // chase: behind the vehicle heading, blended with look yaw
+        var hy = THREE.MathUtils.degToRad(v.rotationY);
+        var bx = Math.sin(hy), bz = Math.cos(hy);
+        camPos.set(v.position[0] - bx * dist * cp - dir.x * 0, gy + 3.2 - sp * dist, v.position[2] - bz * dist * cp);
+        // allow look offset around: rotate offset by (pm.yaw - heading)
+        var off = pm.yaw - hy;
+        var ox = camPos.x - v.position[0], oz = camPos.z - v.position[2];
+        camPos.x = v.position[0] + ox * Math.cos(off) + oz * Math.sin(off);
+        camPos.z = v.position[2] - ox * Math.sin(off) + oz * Math.cos(off);
+      }
+    } else {
+      var w = controlledWorker(); if (!w) return;
+      gy = w.position[1];
+      if (first) {
+        camPos.set(w.position[0], gy + 1.65, w.position[2]);
+        camLook.copy(camPos).add(dir);
+        if (w.obj.userData.model) w.obj.userData.model.visible = false;
+      } else {
+        if (w.obj.userData.model) w.obj.userData.model.visible = true;
+        var d3 = 5.2;
+        camLook.set(w.position[0], gy + 1.35, w.position[2]);
+        camPos.set(camLook.x - dir.x * d3, camLook.y - dir.y * d3 + 0.4, camLook.z - dir.z * d3);
+        var gh = groundHeightAt(camPos.x, camPos.z) + 0.4;
+        if (camPos.y < gh) camPos.y = gh;
+      }
+    }
+    if (first && pm.vehicleId && controlledWorker()) { /* driver hidden already */ }
+    workers().forEach(function (wk) {
+      if (wk.obj.userData.model) wk.obj.userData.model.visible = !(first && !pm.vehicleId && wk.id === pm.workerId);
+      if (wk.obj.userData.label) wk.obj.userData.label.visible = labelsVisible && !(first && wk.id === pm.workerId);
+    });
+    camera.position.copy(camPos);
+    camera.lookAt(camLook);
+    controls.goal = null;
+  }
+
+  // hide worker labels? keep.
+
+  // =====================================================================
   // 14. RESIZE + RENDER LOOP
   // =====================================================================
   function onResize() {
@@ -2614,7 +3523,9 @@
   window.addEventListener('orientationchange', function () { setTimeout(onResize, 250); });
   onResize();
 
+  loadWorkerAsset();
   var restored = loadSaved();
+  ensureTestPickup();
   updateStatus();
   // start on overhead preset instantly
   controls.target.set(0, 0, 22);
@@ -2672,11 +3583,13 @@
     var H = window.innerHeight, W = window.innerWidth;
     var maxPx = Math.min(170, Math.max(100, Math.min(W, H) * 0.27));
     var k = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-    wells().forEach(function (w) {
+    Registry.list().forEach(function (w) {
       var sp = w.obj.userData.label; if (!sp) return;
+      var base = w.type === 'wellhead' ? 2.3 : (w.type === 'worker' ? 1.5 : 2.0);
+      var cap = w.type === 'wellhead' ? maxPx : maxPx * 0.7;
       sp.getWorldPosition(_lv);
       var d = _lv.distanceTo(camera.position);
-      var s = Math.min(2.3, maxPx * k * d / H);
+      var s = Math.min(base, cap * k * d / H);
       sp.scale.set(s, s * 0.25, 1);
     });
   }
@@ -2684,9 +3597,12 @@
   var firstFrame = true;
   function animate() {
     requestAnimationFrame(animate);
-    var dt = Math.min(clock.getDelta(), 0.1);
-    controls.update(dt);
-    controls.apply();
+    var dt = Math.min(clock.getDelta(), 1.0); // slow frames keep real-time speed (movement is sub-stepped)
+    if (pm.mode === 'orbit') { controls.update(dt); controls.apply(); }
+    updateTapWalks(dt);
+    updateControlled(dt);
+    updatePersonCamera(dt);
+    updateEnterPrompt();
     animateValves(dt);
     animateSelection(dt);
     updateShadowCamera();
@@ -2721,8 +3637,18 @@
     layoutRow14: function () { return layoutRow14(true); },
     rowPositions: rowPositions,
     renderer: renderer,
+    camera: camera,
+    scene: scene,
     // phase hooks: later phases register unit types and call registry.add('pump_trailer', {...}) etc.
-    groundHeightAt: function (x, z) { return 0; },
+    groundHeightAt: groundHeightAt,
+    addWorker: function (x, z, name) { return addWorker(x, z, { name: name }).id; },
+    person: pm,
+    pickAny: function (x, y) { return pickAny(x, y); },
+    enterPersonMode: enterPersonMode,
+    exitPersonMode: exitPersonMode,
+    enterVehicle: enterVehicle,
+    exitVehicle: exitVehicle,
+    workerAsset: workerAsset,
     isOnPad: onPad
   };
 })();
