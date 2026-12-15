@@ -4268,6 +4268,103 @@ function forksInPocketRelaxed(b){
   var fb=fs.top-FORK.thick;
   return hits>=1&&fb>=b.y-0.04&&fs.top<=b.y+PAL.runnerH+0.06;
 }
+
+// ---------------- Stack carry + line-up assist ----------------
+var MAX_CARRY_STACK=3; // crates carried together (base + up to 2 above)
+var stackMembers=[];  // indices carried on top of the base crate
+var lineup=[];        // active ease animations
+function footprintOverlap(a,o){
+  var ha=boxHalfExtents(a), ho=boxHalfExtents(o);
+  var ox=Math.min(a.x+ha.hx,o.x+ho.hx)-Math.max(a.x-ha.hx,o.x-ho.hx);
+  var oz=Math.min(a.z+ha.hz,o.z+ho.hz)-Math.max(a.z-ha.hz,o.z-ho.hz);
+  return ox>0.25&&oz>0.25;
+}
+function cratesAbove(i){
+  var out=[],frontier=[i];
+  while(frontier.length){
+    var k=frontier.pop(), b=sim.boxes[k];
+    for(var j=0;j<sim.boxes.length;j++){
+      if(j===i||out.indexOf(j)>=0||frontier.indexOf(j)>=0)continue;
+      var o=sim.boxes[j];
+      if(o.carried)continue;
+      if(Math.abs(o.y-(b.y+PAL.totalH))<0.08&&footprintOverlap(b,o)){out.push(j);frontier.push(j);}
+    }
+  }
+  out.sort(function(a,c){return sim.boxes[a].y-sim.boxes[c].y;});
+  return out;
+}
+function storeStackOffsets(base){
+  var c=Math.cos(base.heading), s=Math.sin(base.heading);
+  stackMembers.forEach(function(j){
+    var o=sim.boxes[j], dx=o.x-base.x, dz=o.z-base.z;
+    o.stX=dx*c-dz*s; o.stZ=dx*s+dz*c; o.stY=o.y-base.y; o.stH=o.heading-base.heading;
+  });
+}
+function followStack(base){
+  var c=Math.cos(base.heading), s=Math.sin(base.heading);
+  stackMembers.forEach(function(j){
+    var o=sim.boxes[j];
+    o.x=base.x+o.stX*c+o.stZ*s; o.z=base.z-o.stX*s+o.stZ*c;
+    o.y=base.y+o.stY; o.heading=base.heading+o.stH; o.carried=true;
+  });
+}
+function angDiff(a,b){var d=a-b;while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;return d;}
+function startLineup(members,dx,dz,dh,cx,cz){
+  // rotate members around (cx,cz) by dh and shift by (dx,dz), eased over 0.2 s
+  var anim={t:0,items:[]};
+  members.forEach(function(j){
+    var o=sim.boxes[j];
+    var rx=o.x-cx, rz=o.z-cz, c=Math.cos(dh), s=Math.sin(dh);
+    // rotate by dh around Y (same convention as heading)
+    var nx=cx+rx*c+rz*s, nz=cz-rx*s+rz*c;
+    anim.items.push({j:j,x0:o.x,z0:o.z,h0:o.heading,x1:nx+dx,z1:nz+dz,h1:o.heading+dh});
+  });
+  lineup.push(anim);
+}
+function updateLineup(dt){
+  for(var a=lineup.length-1;a>=0;a--){
+    var an=lineup[a];an.t=Math.min(1,an.t+dt/0.2);
+    var k=an.t*an.t*(3-2*an.t);
+    an.items.forEach(function(it){var o=sim.boxes[it.j];if(o.carried)return;o.x=it.x0+(it.x1-it.x0)*k;o.z=it.z0+(it.z1-it.z0)*k;o.heading=it.h0+(it.h1-it.h0)*k;});
+    if(an.t>=1)lineup.splice(a,1);
+  }
+}
+function supportingCrate(i){
+  var b=sim.boxes[i], best=-1, bh=-1;
+  for(var j=0;j<sim.boxes.length;j++){
+    if(j===i||stackMembers.indexOf(j)>=0)continue;
+    var o=sim.boxes[j];
+    if(o.carried)continue;
+    if(!footprintOverlapLoose(b,o,0.2))continue;
+    var top=o.y+PAL.totalH;
+    if(Math.abs(top-b.y)<0.06&&top>bh){best=j;bh=top;}
+  }
+  return best;
+}
+function footprintOverlapLoose(a,o,extra){
+  var ha=boxHalfExtents(a), ho=boxHalfExtents(o);
+  var ox=Math.min(a.x+ha.hx,o.x+ho.hx)-Math.max(a.x-ha.hx,o.x-ho.hx);
+  var oz=Math.min(a.z+ha.hz,o.z+ho.hz)-Math.max(a.z-ha.hz,o.z-ho.hz);
+  return ox>-extra&&oz>-extra&&ox>0.05&&oz>0.05;
+}
+function lineUpAfterSetDown(i,members){
+  var b=sim.boxes[i];
+  var k=supportingCrate(i);
+  if(k>=0){
+    var o=sim.boxes[k];
+    var d=Math.hypot(b.x-o.x,b.z-o.z);
+    // yaw: nearest quarter turn relative to the crate below
+    var rel=b.heading-o.heading, q=Math.round(rel/(Math.PI/2))*(Math.PI/2), dh=angDiff(o.heading+q,b.heading);
+    if(d<=0.2+0.001&&Math.abs(dh)<=12*Math.PI/180+1e-6){
+      // centre: rotate around own centre then shift to o centre
+      startLineup(members,o.x-b.x,o.z-b.z,dh,b.x,b.z);
+    }
+    return;
+  }
+  // ground / deck: square yaw to nearest 90 deg of forklift heading only if already within 12 deg
+  var r2=b.heading-sim.heading, q2=Math.round(r2/(Math.PI/2))*(Math.PI/2), dh2=angDiff(sim.heading+q2,b.heading);
+  if(Math.abs(dh2)>1e-4&&Math.abs(dh2)<=12*Math.PI/180)startLineup(members,0,0,dh2,b.x,b.z);
+}
 function pickUp(i,why){
   var b=sim.boxes[i];
   b.carried=true;sim.carryingIndex=i;
@@ -4283,13 +4380,22 @@ function pickUp(i,why){
   b.heading=Math.round((b.heading-sim.heading)/(Math.PI/2))*(Math.PI/2)+sim.heading;
   b.relHead=b.heading-sim.heading;
   b.relSide=sim.sideShift;
-  showToast('Picked up '+b.id+(why?' ('+why+')':''));
+  stackMembers=cratesAbove(i).slice(0,MAX_CARRY_STACK-1);
+  stackMembers.forEach(function(j){sim.boxes[j].carried=true;sim.boxes[j].stackOf=i;});
+  storeStackOffsets(b);
+  lineup=lineup.filter(function(an){return !an.items.some(function(it){return it.j===i||stackMembers.indexOf(it.j)>=0;});});
+  showToast(stackMembers.length?'Picked up '+b.id+' + '+stackMembers.length+' stacked on it':'Picked up '+b.id+(why?' ('+why+')':''));
 }
 function setDown(i,why){
   var b=sim.boxes[i];
   b.carried=false;sim.carryingIndex=-1;
   var sup=supportUnder(i);
   b.y=sup;
+  followStack(b);
+  var members=[i].concat(stackMembers);
+  stackMembers.forEach(function(j){sim.boxes[j].carried=false;sim.boxes[j].stackOf=-1;});
+  stackMembers=[];
+  lineUpAfterSetDown(i,members);
   var onTrailer=sup===TRAILER.deck&&surfaceY(b.x,b.z)===TRAILER.deck;
   showToast(sup>TRAILER.deck-0.01&&!onTrailer&&sup>0.5&&surfaceY(b.x,b.z)!==sup?'Stacked '+b.id+' on a crate':(onTrailer?'Placed '+b.id+' on BJ TITAN trailer deck':'Set '+b.id+' down'));
 }
@@ -4339,6 +4445,7 @@ function updateCrates(dt){
       var rise=sim.liftHeight-b.carryLift;
       var forkTopNow=forkState().top;
       b.y=forkTopNow; // pallet bottom rests on the tine top surface
+      followStack(b);
       var sup=supportUnder(i);
       // lowering onto a support releases the crate
       // at minimum lift the tine top (pallet bottom) still sits ~0.1 m above the ground, so allow that margin there
@@ -4357,6 +4464,7 @@ function updateCrates(dt){
     }
   }
   liftRequested=false;
+  updateLineup(dt);
   lastLiftForDrop=sim.liftHeight;
   var ci=sim.carryingIndex;
   var ls=$('loadstatus');
@@ -4871,7 +4979,7 @@ function resetAll(){
   sim.x=0;sim.z=0;sim.heading=0;sim.speed=0;sim.steer=0;sim.steerAngleDeg=0;
   setLift(0.06);sim.mastTiltDeg=0;syncTilt();sim.sideShift=0;sim.forkSpread=0.58;
   $('slider-shift').value=0;$('slider-spread').value=0.58;
-  sim.boxes=JSON.parse(JSON.stringify(START_BOXES));sim.carryingIndex=-1;pendingDrop=false;
+  sim.boxes=JSON.parse(JSON.stringify(START_BOXES));sim.carryingIndex=-1;pendingDrop=false;stackMembers=[];lineup=[];
   showToast('Yard reset');
 }
 $('btn-reset').addEventListener('click',resetAll);
