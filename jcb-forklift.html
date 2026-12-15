@@ -3879,8 +3879,9 @@ var joy={x:0,y:0};
 })();
 var MAX_STEER=42*Math.PI/180;
 // driving feel
-var GEAR_SPEEDS=[0.8,1.4,2.0,2.8], GEAR_ACC=[1.6,1.3,1.1,1.0];
-var JOY_DEADZONE=0.12, TOP_FWD=2.4, TOP_REV=1.3, DRIVE_ACC=1.6, DRIVE_BRAKE=5.0, DRIVE_BRAKE_FAST=6.5;
+var GEAR_SPEEDS=[3.2,5.6,8.0,11.2], GEAR_ACC=[1.6,1.3,1.1,1.0]; // 4x the previous caps
+var JOY_DEADZONE=0.12, TOP_FWD=2.4, TOP_REV=5.2, DRIVE_ACC=6.4, DRIVE_BRAKE=20.0, DRIVE_BRAKE_FAST=26.0; // 4x speed, accel and braking
+var STEER_FULL_V=2.8;
 var STEER_EASE=4.0, STEER_RECENTER=6.0, PRECISION_FACTOR=0.45;
 function joyCurve(v){
   var a=Math.abs(v);
@@ -4529,17 +4530,22 @@ function stepSharedPhysics(dt){
     else sim.speed=Math.max(target,sim.speed-acc*dt);
     if(Math.abs(thr)<0.05&&Math.abs(sim.speed)<0.03)sim.speed=0;
   }
-  var steerTarget=stIn*MAX_STEER;
+  // speed-sensitive steering: full lock up to STEER_FULL_V, then limit so yaw rate stays near the low-speed value
+  var av=Math.abs(sim.speed), maxSteer=MAX_STEER;
+  if(av>STEER_FULL_V){maxSteer=Math.min(MAX_STEER,Math.atan(Math.tan(MAX_STEER)*STEER_FULL_V/av));}
+  var steerTarget=stIn*maxSteer;
   var steerRate=Math.abs(stIn)>0.001?STEER_EASE:STEER_RECENTER;
   sim.steer+=(steerTarget-sim.steer)*Math.min(1,dt*steerRate);
   sim.steerAngleDeg=sim.steer*180/Math.PI;
-  var dist=sim.speed*dt,travel=0;
+  var distAll=sim.speed*dt,travel=0;
   var px=sim.x,pz=sim.z;
-  if(Math.abs(dist)>1e-5){
+  var nSub=Math.max(1,Math.ceil(Math.abs(distAll)/0.15));
+  var dist=distAll/nSub;
+  for(var sub=0;sub<nSub&&Math.abs(dist)>1e-5;sub++){
     var st=sim.steerAngleDeg*Math.PI/180;
     // rear-wheel steering, bicycle model referenced at the front axle: yaw rate = v*tan(delta)/L.
     // delta > 0 (joystick right) -> heading decreases -> nose turns right (heading + rotates toward +X = left); the tail swings left.
-    var nh=sim.heading-(sim.speed/WHEELBASE)*Math.tan(st)*dt;
+    var nh=sim.heading-(sim.speed/WHEELBASE)*Math.tan(st)*(dt/nSub);
     var hm=(sim.heading+nh)/2;
     var fx=sim.x+Math.sin(sim.heading)*FRONT_AXLE_Z, fz=sim.z+Math.cos(sim.heading)*FRONT_AXLE_Z;
     fx+=Math.sin(hm)*dist; fz+=Math.cos(hm)*dist;
@@ -4550,9 +4556,9 @@ function stepSharedPhysics(dt){
       else {r.x=sim.x;r.z=sim.z;nh=sim.heading;sim.speed=0;forkBlocked=true;}
     }
     sim.x=r.x;sim.z=r.z;sim.heading=nh;
-    travel=Math.hypot(sim.x-px,sim.z-pz)*Math.sign(dist);
-    // push crates? no: chassis blocked by crates above
+    if(sim.speed===0&&forkBlocked)break;
   }
+  if(Math.abs(distAll)>1e-5)travel=Math.hypot(sim.x-px,sim.z-pz)*Math.sign(distAll);
   wheelSpin.f+=travel/FRONT_TIRE_R;wheelSpin.r+=travel/REAR_TIRE_R;
   updateCrates(dt);
   sim.doorAngle+=((sim.cabDoorOpen?-1.48:0)-sim.doorAngle)*Math.min(1,0.16*dt*60);
@@ -4885,7 +4891,7 @@ function init3D(){
       tl.set(sim.x+fx*0.8,1.2,sim.z+fz*0.8);
     }
     camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
-    var k=snap?1:(sim.cameraMode==='orbit'?1:1-Math.exp(-dt*(sim.cameraMode==='incab'?14:5)));snap=false;
+    var k=snap?1:(sim.cameraMode==='orbit'?1:1-Math.exp(-dt*(sim.cameraMode==='incab'?14:5+Math.abs(sim.speed)*1.2)));snap=false;
     camPos.lerp(tp,k);camLook.lerp(tl,k);
     camera.position.copy(camPos);camera.lookAt(camLook);
     if(window.__fk){window.__fk.camTarget=tp.toArray();}
