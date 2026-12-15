@@ -2625,13 +2625,368 @@
   }
   window.addEventListener('pagehide', saveNow);
 
+  // ---------- WorkerRigLM: runtime auto-rig + procedural walk/run gait (port of Chris's worker editor) ----------
+  // 16 bones incl. a hand bone per side. Arms are split from the body by mesh connectivity (thin sleeve/hand->hip
+  // bridge triangles cut), arm vertices are weighted 100% to the arm chain, and an arm-spread setting keeps hands off the hips.
+  // Gait phase advances by the distance the worker actually moved, so planted feet never skate at any speed.
+  var WorkerRigLM = (function () {
+    'use strict';
+    var SC = 1.78, MID = -0.012, A_H = 0.08, HEEL = 0.06, TOE = 0.125, L1 = 0.20, L2 = 0.20, D2R = Math.PI / 180;
+    var J = {
+      hips: [MID, 0.48, 0], spine: [MID, 0.50, 0], chest: [MID, 0.62, 0], head: [0.03, 0.80, 0],
+      hipL: [0.055, 0.48, -0.01], kneeL: [0.055, 0.28, -0.01], ankleL: [0.055, 0.08, -0.01],
+      hipR: [-0.080, 0.48, -0.01], kneeR: [-0.080, 0.28, -0.01], ankleR: [-0.080, 0.08, -0.01],
+      shL: [0.135, 0.735, -0.01], elL: [0.155, 0.57, 0.005], wrL: [0.168, 0.45, 0.05],
+      shR: [-0.122, 0.735, -0.01], elR: [-0.150, 0.57, 0.010], wrR: [-0.172, 0.45, 0.06]
+    };
+    var NAMES = ['Hips', 'Spine', 'Chest', 'Head', 'UpperArm_L', 'LowerArm_L', 'Hand_L', 'UpperArm_R', 'LowerArm_R', 'Hand_R',
+                 'Thigh_L', 'Shin_L', 'Foot_L', 'Thigh_R', 'Shin_R', 'Foot_R'];
+    var PARENT = [-1, 0, 1, 2, 2, 4, 5, 2, 7, 8, 0, 10, 11, 0, 13, 14];
+    var BONE_J = [J.hips, J.spine, J.chest, J.head, J.shL, J.elL, J.wrL, J.shR, J.elR, J.wrR, J.hipL, J.kneeL, J.ankleL, J.hipR, J.kneeR, J.ankleR];
+    var NB = 16;
+    var DEFAULTS = {
+      walk: { speed: 1.4, stepLen: 0.55, duty: 60, stepHeight: 7, kneeLift: 2, footRoll: 100, armSwing: 28, elbow: 18, armSpread: 8, bob: 3, lean: 3, sway: 2.5, twist: 7, crouch: 0 },
+      run: { speed: 2.8, stepLen: 1.0, duty: 26, stepHeight: 12, kneeLift: 5, footRoll: 60, armSwing: 45, elbow: 80, armSpread: 8, bob: 1.5, lean: 8, sway: 1.5, twist: 8, crouch: 0 }
+    };
+    var RANGES = {
+      speed: [0.3, 8], stepLen: [0.25, 2.0], duty: [15, 80], stepHeight: [1, 40], kneeLift: [0, 20], footRoll: [0, 150],
+      armSwing: [0, 80], elbow: [0, 120], armSpread: [0, 30], bob: [0, 12], lean: [-10, 25], sway: [0, 10], twist: [0, 25], crouch: [0, 25]
+    };
+    var KEYS = Object.keys(RANGES);
+    // standing pose the gait fades into when the worker stops (armSpread and speed are not blended)
+    var IDLE = { stepLen: 0.1, duty: 60, stepHeight: 0, kneeLift: 0, footRoll: 0, armSwing: 0, elbow: 8, bob: 0, lean: 1, sway: 0, twist: 0, crouch: 0 };
+
+    function clamp(x, a, b) { return x < a ? a : (x > b ? b : x); }
+    function S(e0, e1, x) { var t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); }
+    function lerp(a, b, t) { return a + (b - a) * t; }
+    function S01(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+    function frac(x) { return x - Math.floor(x); }
+    function qmul(a, b) {
+      return [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+    }
+    function qconj(a) { return [-a[0], -a[1], -a[2], a[3]]; }
+    function qrot(q, v) {
+      var tx = 2 * (q[1] * v[2] - q[2] * v[1]), ty = 2 * (q[2] * v[0] - q[0] * v[2]), tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+      return [v[0] + q[3] * tx + (q[1] * tz - q[2] * ty), v[1] + q[3] * ty + (q[2] * tx - q[0] * tz), v[2] + q[3] * tz + (q[0] * ty - q[1] * tx)];
+    }
+    function qax(x, y, z, a) { var s = Math.sin(a / 2); return [x * s, y * s, z * s, Math.cos(a / 2)]; }
+    function qYXZ(x, y, z) { return qmul(qmul(qax(0, 1, 0, y), qax(1, 0, 0, x)), qax(0, 0, 1, z)); }
+    function qXYZ(x, y, z) { return qmul(qmul(qax(1, 0, 0, x), qax(0, 1, 0, y)), qax(0, 0, 1, z)); }
+    function qFromUnit(a, b) {
+      var r = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + 1, q;
+      if (r < 1e-6) q = [1, 0, 0, 0]; else q = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], r];
+      var l = Math.hypot(q[0], q[1], q[2], q[3]); return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+    }
+    function norm3(v) { var l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
+
+    // ---- arm/body split by mesh connectivity (port of classify.py + armseg.py + split.py) ----
+    function armInner(y, s) {
+      var t = s > 0 ? [[0.36, 0.128], [0.50, 0.126], [0.60, 0.118], [0.68, 0.128], [0.72, 0.125], [0.78, 0.10]]
+                    : [[0.36, 0.128], [0.50, 0.128], [0.60, 0.118], [0.68, 0.112], [0.72, 0.10], [0.78, 0.09]];
+      if (y <= t[0][0]) return t[0][1];
+      for (var i = 1; i < t.length; i++) if (y <= t[i][0]) return lerp(t[i - 1][1], t[i][1], (y - t[i - 1][0]) / (t[i][0] - t[i - 1][0]));
+      return t[t.length - 1][1];
+    }
+    function splitArms(P, I, n) {
+      var nt = I.length / 3, i, t, s, lab = new Int8Array(n);
+      for (i = 0; i < n; i++) {
+        var x = P[i * 3], y = P[i * 3 + 1];
+        if (y > 0.345 && y < 0.775) { if (x > 0 && x > armInner(y, 1)) lab[i] = 1; else if (x < 0 && -x > armInner(y, -1)) lab[i] = 2; }
+        if (y >= 0.805) lab[i] = 3;
+      }
+      // weld coincident vertices (UV seams) so connectivity is geometric
+      var map = new Map(), inv = new Int32Array(n), first = [], nw = 0;
+      for (i = 0; i < n; i++) {
+        var key = Math.round(P[i * 3] * 1e5) + ',' + Math.round(P[i * 3 + 1] * 1e5) + ',' + Math.round(P[i * 3 + 2] * 1e5);
+        var w = map.get(key);
+        if (w === undefined) { w = nw++; map.set(key, w); first.push(i); }
+        inv[i] = w;
+      }
+      var ws = new Int8Array(nw);
+      for (w = 0; w < nw; w++) { var l = lab[first[w]]; ws[w] = l === 1 ? 1 : (l === 2 ? -1 : 0); }
+      var blocked = new Uint8Array(nt);   // every triangle that mixes arm-labelled and body-labelled verts (as in blkall.npy)
+      for (t = 0; t < nt; t++) {
+        var a = inv[I[t * 3]], b = inv[I[t * 3 + 1]], c = inv[I[t * 3 + 2]];
+        for (s = -1; s <= 1; s += 2) {
+          var has = ws[a] === s || ws[b] === s || ws[c] === s, other = ws[a] !== s || ws[b] !== s || ws[c] !== s;
+          if (has && other) blocked[t] = 1;
+        }
+      }
+      var par = new Int32Array(nw); for (w = 0; w < nw; w++) par[w] = w;
+      function f(x) { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; }
+      function u(p, q) { var rp = f(p), rq = f(q); if (rp !== rq) par[rp] = rq; }
+      for (t = 0; t < nt; t++) {
+        if (blocked[t]) continue;
+        var A = inv[I[t * 3]], B = inv[I[t * 3 + 1]], C = inv[I[t * 3 + 2]];
+        u(A, B); u(B, C); u(C, A);
+      }
+      var armof = new Int8Array(nw), sides = [[1, 1], [-1, 2]];
+      for (var k = 0; k < 2; k++) {
+        var sd = sides[k][0], lid = sides[k][1], roots = {};
+        for (w = 0; w < nw; w++) {
+          var fi = first[w], px = P[fi * 3], py = P[fi * 3 + 1];
+          if (lab[fi] === lid && Math.abs(px) > 0.15 && py > 0.42 && py < 0.6) roots[f(w)] = 1;
+        }
+        for (w = 0; w < nw; w++) if (roots[f(w)]) armof[w] = sd;
+      }
+      // cut the thin bridge triangles that join sleeves/hands to the hips and thighs; duplicate shared verts for the arm side
+      var triG = new Int8Array(nt), keep = new Uint8Array(nt), removed = 0, use = new Uint8Array(nw); // use bits: 1 body, 2 left arm, 4 right arm
+      for (t = 0; t < nt; t++) {
+        var g0 = armof[inv[I[t * 3]]], g1 = armof[inv[I[t * 3 + 1]]], g2 = armof[inv[I[t * 3 + 2]]];
+        if (g0 === g1 && g1 === g2) { triG[t] = g0; keep[t] = 1; }
+        else {
+          var cy2 = (P[I[t * 3] * 3 + 1] + P[I[t * 3 + 1] * 3 + 1] + P[I[t * 3 + 2] * 3 + 1]) / 3;
+          if (cy2 < 0.69) { removed++; continue; }
+          triG[t] = 9; keep[t] = 1; // mixed shoulder triangle, kept
+        }
+        if (triG[t] !== 9) for (var q = 0; q < 3; q++) use[inv[I[t * 3 + q]]] |= triG[t] === 0 ? 1 : (triG[t] > 0 ? 2 : 4);
+      }
+      var copies = [], copyOf = new Map(), outI = [];
+      for (t = 0; t < nt; t++) {
+        if (!keep[t]) continue;
+        for (q = 0; q < 3; q++) {
+          var v = I[t * 3 + q], gg = triG[t];
+          if ((gg === 1 || gg === -1) && (use[inv[v]] & 1)) {
+            var ck = v * 2 + (gg > 0 ? 1 : 0), ci = copyOf.get(ck);
+            if (ci === undefined) { ci = n + copies.length; copies.push([v, gg]); copyOf.set(ck, ci); }
+            outI.push(ci);
+          } else outI.push(v);
+        }
+      }
+      var flag = new Int8Array(n + copies.length);
+      for (i = 0; i < n; i++) flag[i] = armof[inv[i]];
+      for (i = 0; i < copies.length; i++) flag[n + i] = copies[i][1];
+      var cl = 0, cr = 0; for (i = 0; i < flag.length; i++) { if (flag[i] > 0) cl++; else if (flag[i] < 0) cr++; }
+      return { index: outI, copies: copies, flag: flag, stats: { removed: removed, copies: copies.length, armL: cl, armR: cr, welded: nw } };
+    }
+
+    // ---- skin weights: arm-component verts are 100% arm chain (upper arm / forearm / hand, chest blend at the shoulder) ----
+    function computeWeights(pos, n, flag) {
+      var idx = new Uint16Array(n * 4), wgt = new Float32Array(n * 4), w = new Float32Array(NB);
+      for (var i = 0; i < n; i++) {
+        var x = pos[i * 3], y = pos[i * 3 + 1], ax = Math.abs(x);
+        w.fill(0);
+        var sd = flag[i];
+        if (sd !== 0) {
+          var lowL = S(0.62, 0.52, y), hand = lowL * S(0.485, 0.435, y), chest = S(0.63, 0.765, y), ua = (1 - lowL) * (1 - chest);
+          if (sd > 0) { w[4] += ua; w[5] += lowL - hand; w[6] += hand; } else { w[7] += ua; w[8] += lowL - hand; w[9] += hand; }
+          w[2] += chest;
+        }
+        var base = sd !== 0 ? 0 : 1;
+        var notLeg = S(0.30, 0.34, y) * S(0.13, 0.145, ax), legness = S(0.52, 0.40, y) * (1 - notLeg);
+        var wFoot = S(0.115, 0.055, y), wShin = S(0.33, 0.23, y) * (1 - wFoot), wThigh = 1 - wFoot - wShin;
+        var sL = S(MID - 0.012, MID + 0.012, x), sR = 1 - sL, lg = base * legness;
+        w[10] += lg * sL * wThigh; w[11] += lg * sL * wShin; w[12] += lg * sL * wFoot;
+        w[13] += lg * sR * wThigh; w[14] += lg * sR * wShin; w[15] += lg * sR * wFoot;
+        var c1 = S(0.44, 0.56, y), c2 = S(0.58, 0.70, y), c3 = S(0.775, 0.835, y), tb = base * (1 - legness);
+        w[0] += tb * (1 - c1); w[1] += tb * (c1 - c2); w[2] += tb * (c2 - c3); w[3] += tb * c3;
+        var sum = 0, sel = [], sw = [];
+        for (var s = 0; s < 4; s++) {
+          var bi = -1, bv = 1e-4;
+          for (var b = 0; b < NB; b++) if (w[b] > bv) { bv = w[b]; bi = b; }
+          if (bi < 0) break;
+          sel.push(bi); sw.push(bv); sum += bv; w[bi] = 0;
+        }
+        if (sum < 1e-6) { sel.push(0); sw.push(1); sum = 1; }
+        for (var q = 0; q < sel.length; q++) { idx[i * 4 + q] = sel[q]; wgt[i * 4 + q] = sw[q] / sum; }
+      }
+      return { idx: idx, wgt: wgt };
+    }
+
+    // ---- gait plan / IK (same maths as the editor) ----
+    function roll(phi) {
+      var px = phi >= 0 ? HEEL : -TOE, py = A_H, c = Math.cos(phi), s = Math.sin(phi);
+      return [px * c - py * s - px, px * s + py * c - py];
+    }
+    function makePlan(p, runness) {
+      var k = 1 / SC, Lr = 0.975 * (L1 + L2);
+      var stepLen = p.stepLen * k, beta = clamp(p.duty / 100, 0.1, 0.9);
+      var half = stepLen * beta, warn = false;
+      if (half > 0.93 * Lr) { half = 0.93 * Lr; warn = true; }
+      var fr = p.footRoll / 100;
+      var heel = lerp(18, 6, runness) * D2R * fr, toeOff = lerp(32, 38, runness) * D2R * fr, swUp = lerp(12, 5, runness) * D2R * Math.max(0.3, fr);
+      var cEnd = roll(-toeOff), cStart = roll(heel);
+      var H = p.stepHeight * 0.01 * k, KL = p.kneeLift * 0.01 * k, m = -2 * stepLen * (1 - beta) * 0.85;
+      var track = function (u) {
+        var z, y, phi;
+        if (u < beta) {
+          var s = u / beta;
+          phi = s < 0.18 ? heel * (1 - S01(s / 0.18)) : (s > 0.62 ? -toeOff * S01((s - 0.62) / 0.38) : 0);
+          var c = roll(phi); z = half - 2 * half * s + c[0]; y = A_H + c[1];
+        } else {
+          var s2 = (u - beta) / (1 - beta), p0 = -half + cEnd[0], p1 = half + cStart[0];
+          var h00 = 2 * s2 * s2 * s2 - 3 * s2 * s2 + 1, h01 = -2 * s2 * s2 * s2 + 3 * s2 * s2, h10 = s2 * s2 * s2 - 2 * s2 * s2 + s2, h11 = s2 * s2 * s2 - s2 * s2;
+          z = p0 * h00 + p1 * h01 + m * (h10 + h11);
+          var sn = Math.sin(Math.PI * s2);
+          y = lerp(A_H + cEnd[1], A_H + cStart[1], S01(s2)) + H * sn + KL * sn * sn; z += 0.6 * KL * sn * sn;
+          phi = s2 < 0.7 ? lerp(-toeOff, swUp, S01(s2 / 0.4)) : lerp(swUp, heel, S01((s2 - 0.7) / 0.3));
+        }
+        return [z, y, phi];
+      };
+      var shape = function (psi) { var c = Math.cos(4 * Math.PI * (psi - beta / 2)); return lerp(0.5 + 0.5 * c, 0.5 - 0.5 * c, runness); };
+      var bob = p.bob * 0.01 * k, sway = p.sway * 0.01 * k, minH = 1e9;
+      for (var i = 0; i < 48; i++) {
+        var psi = i / 48, sh = shape(psi);
+        for (var leg = 0; leg < 2; leg++) {
+          var t = track(frac(psi + 0.5 * leg));
+          var hh = t[1] + Math.sqrt(Math.max(Lr * Lr - t[0] * t[0] - sway * sway * 0.5, 1e-4)) - bob * sh;
+          if (hh < minH) minH = hh;
+        }
+      }
+      return { p: p, runness: runness, beta: beta, half: half, warn: warn, hBase: minH - p.crouch * 0.01 * k, bob: bob, sway: sway, track: track, shape: shape };
+    }
+    function newSkel() {
+      var lp = [], lq = [];
+      for (var i = 0; i < NB; i++) { var j = BONE_J[i], pj = PARENT[i] < 0 ? [0, 0, 0] : BONE_J[PARENT[i]]; lp.push([j[0] - pj[0], j[1] - pj[1], j[2] - pj[2]]); lq.push([0, 0, 0, 1]); }
+      return { lp: lp, lq: lq };
+    }
+    var DOWN = [0, -1, 0];
+    function solveLeg(sk, side, tx, ty, tz, phi) {
+      var T = side === 0 ? 10 : 13, Sh = T + 1, F = T + 2;
+      var hq = sk.lq[0], hp = sk.lp[0];
+      var v = qrot(qconj(hq), [tx - hp[0], ty - hp[1], tz - hp[2]]);
+      var H = sk.lp[T], d = [v[0] - H[0], v[1] - H[1], v[2] - H[2]];
+      var D = clamp(Math.hypot(d[0], d[1], d[2]), 0.06, (L1 + L2) * 0.999), u = norm3(d);
+      var dl = Math.acos(clamp((L1 * L1 + D * D - L2 * L2) / (2 * L1 * D), -1, 1));
+      var f = u[2], pole = [-u[0] * f, -u[1] * f, 1 - u[2] * f];
+      var pl = Math.hypot(pole[0], pole[1], pole[2]); pole = pl < 1e-6 ? [0, 0, 1] : [pole[0] / pl, pole[1] / pl, pole[2] / pl];
+      var cd = Math.cos(dl), sd = Math.sin(dl);
+      var t = norm3([u[0] * cd + pole[0] * sd, u[1] * cd + pole[1] * sd, u[2] * cd + pole[2] * sd]);
+      var K = [H[0] + t[0] * L1, H[1] + t[1] * L1, H[2] + t[2] * L1];
+      var s = norm3([v[0] - K[0], v[1] - K[1], v[2] - K[2]]);
+      var q1 = qFromUnit(DOWN, t), q2 = qFromUnit(DOWN, s);
+      sk.lq[T] = q1; sk.lq[Sh] = qmul(qconj(q1), q2);
+      sk.lq[F] = qmul(qconj(qmul(hq, q2)), qax(1, 0, 0, -phi));
+    }
+    function poseSkel(sk, pl, psi) {
+      var p = pl.p, R = pl.runness, cs = Math.cos(2 * Math.PI * psi);
+      var swayF = Math.cos(2 * Math.PI * (psi - pl.beta / 2)), hipY = pl.hBase + pl.bob * pl.shape(psi), lean = p.lean * D2R;
+      sk.lp[0] = [J.hips[0] + pl.sway * swayF, hipY, 0];
+      sk.lq[0] = qYXZ(lean * 0.30, -p.twist * D2R * cs, p.sway * 0.35 * D2R * swayF);
+      var tw = p.twist * D2R * cs;
+      sk.lq[1] = qYXZ(lean * 0.35, tw, 0); sk.lq[2] = qYXZ(lean * 0.35, tw * 0.8, 0);
+      sk.lq[3] = qYXZ(-lean * 0.75 - 0.03 * Math.cos(4 * Math.PI * psi) * (0.4 + R), -tw * 0.6, 0);
+      for (var i = 0; i < 2; i++) {
+        var u = frac(psi + 0.5 * i), tr = pl.track(u), hip = i === 0 ? J.hipL : J.hipR;
+        solveLeg(sk, i, hip[0], tr[1], tr[0] + J.hipL[2], tr[2]);
+        var fwd = -Math.cos(2 * Math.PI * (u - 0.04)), ang = fwd * p.armSwing * D2R, flex = (p.elbow + 0.35 * p.armSwing * (0.5 + 0.5 * fwd)) * D2R;
+        var ab = p.armSpread * D2R * (i === 0 ? 1 : -1), A = i === 0 ? 4 : 7;
+        sk.lq[A] = qXYZ(-ang, 0, ab); sk.lq[A + 1] = qXYZ(-flex, 0, 0);
+        sk.lq[A + 2] = qXYZ(-(8 + 14 * (0.5 + 0.5 * fwd)) * D2R, 0, 0);
+      }
+    }
+
+    // ---- gait settings ----
+    function cloneGait(g) { return { walk: Object.assign({}, g.walk), run: Object.assign({}, g.run) }; }
+    function sanitize(obj, base) {
+      var out = cloneGait(base || DEFAULTS), src = obj, n = 0;
+      if (typeof src === 'string') src = JSON.parse(src);
+      if (!src || typeof src !== 'object') throw new Error('not an object');
+      if (src.params && (src.params.walk || src.params.run)) src = src.params;
+      ['walk', 'run'].forEach(function (m) {
+        var o = src[m]; if (!o || typeof o !== 'object') return;
+        KEYS.forEach(function (k) { var v = +o[k]; if (typeof o[k] !== 'undefined' && isFinite(v)) { out[m][k] = clamp(v, RANGES[k][0], RANGES[k][1]); n++; } });
+      });
+      if (!n) throw new Error('no walk/run settings found');
+      return out;
+    }
+
+    // ---- build (once per loaded asset) ----
+    function prepare(srcScene) {
+      var src = null;
+      srcScene.updateMatrixWorld(true);
+      srcScene.traverse(function (o) { if (!src && o.isMesh && !o.isSkinnedMesh && o.geometry && o.geometry.attributes.position) src = o; });
+      if (!src) throw new Error('worker mesh not found');
+      var g0 = src.geometry.index ? src.geometry.clone() : null;
+      if (!g0) throw new Error('worker mesh has no index');
+      g0.applyMatrix4(src.matrixWorld);
+      g0.computeBoundingBox();
+      var bb = g0.boundingBox, hgt = bb.max.y - bb.min.y;
+      if (!(hgt > 1e-4)) throw new Error('bad worker bounds');
+      // normalise to the rig's frame: 1.0 tall, soles at y = 0, centred in x/z (J joints are in these units)
+      // (skipped when the mesh is already in those units, so the connectivity thresholds match the editor exactly)
+      if (Math.abs(hgt - 1) > 0.01 || Math.abs(bb.min.y) > 0.005 || Math.abs(bb.min.x + bb.max.x) > 0.01 || Math.abs(bb.min.z + bb.max.z) > 0.01) {
+        g0.translate(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2);
+        g0.scale(1 / hgt, 1 / hgt, 1 / hgt);
+      }
+      var pa = g0.attributes.position, n = pa.count, P = new Float32Array(n * 3);
+      for (var i = 0; i < n; i++) { P[i * 3] = pa.getX(i); P[i * 3 + 1] = pa.getY(i); P[i * 3 + 2] = pa.getZ(i); }
+      var I = Array.prototype.slice.call(g0.index.array);
+      var sp = splitArms(P, I, n);
+      var n2 = n + sp.copies.length, geo = new THREE.BufferGeometry();
+      ['position', 'normal', 'uv'].forEach(function (nm) {
+        var at = g0.attributes[nm]; if (!at) return;
+        var isz = at.itemSize, arr = new Float32Array(n2 * isz);
+        var GET = ['getX', 'getY', 'getZ', 'getW'];   // works for interleaved glTF attributes too
+        for (var v = 0; v < n; v++) for (var c = 0; c < isz; c++) arr[v * isz + c] = at[GET[c]](v);
+        for (v = 0; v < sp.copies.length; v++) for (c = 0; c < isz; c++) arr[(n + v) * isz + c] = arr[sp.copies[v][0] * isz + c];
+        geo.setAttribute(nm, new THREE.BufferAttribute(arr, isz));
+      });
+      geo.setIndex(n2 < 65535 ? new THREE.Uint16BufferAttribute(sp.index, 1) : new THREE.Uint32BufferAttribute(sp.index, 1));
+      var Pn = geo.attributes.position.array, sw = computeWeights(Pn, n2, sp.flag);
+      geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(sw.idx, 4));
+      geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw.wgt, 4));
+      geo.computeBoundingSphere();
+      geo.userData.shared = true;
+      var mat = (Array.isArray(src.material) ? src.material[0] : src.material).clone();
+      mat.skinning = true; mat.needsUpdate = true;
+      g0.dispose();
+      return { geo: geo, mat: mat, stats: sp.stats, flag: sp.flag, verts: n2, tris: sp.index.length / 3 };
+    }
+
+    // ---- per-worker instance ----
+    function instance(asset) {
+      var bones = [];
+      for (var i = 0; i < NB; i++) {
+        var b = new THREE.Bone(), j = BONE_J[i], pj = PARENT[i] < 0 ? [0, 0, 0] : BONE_J[PARENT[i]];
+        b.name = NAMES[i]; b.position.set(j[0] - pj[0], j[1] - pj[1], j[2] - pj[2]);
+        if (PARENT[i] >= 0) bones[PARENT[i]].add(b);
+        bones.push(b);
+      }
+      var mesh = new THREE.SkinnedMesh(asset.geo, asset.mat);
+      mesh.name = 'worker_skinned';
+      mesh.add(bones[0]);
+      mesh.updateMatrixWorld(true);           // bind while the mesh is unparented (identity world)
+      mesh.bind(new THREE.Skeleton(bones));
+      var group = new THREE.Group(); group.name = 'worker_rig';
+      group.add(mesh); group.scale.setScalar(SC);
+      var inst = { group: group, mesh: mesh, bones: bones, sk: newSkel(), psi: 0, vS: 0, g: 0, r: 0, p: Object.assign({}, DEFAULTS.walk), plan: null };
+      group.userData.rigInst = inst;
+      update(inst, DEFAULTS, 0, 1);
+      return inst;
+    }
+    // dist = metres moved this frame along the ground, dt = seconds
+    function update(inst, gait, dist, dt) {
+      var vInst = dt > 1e-4 ? dist / dt : 0;
+      inst.vS += (vInst - inst.vS) * (1 - Math.exp(-dt * 5));   // ~0.2 s blend between idle / walk / run
+      if (inst.vS < 1e-3) inst.vS = 0;
+      var W = gait.walk, R = gait.run;
+      var r = S01((inst.vS - W.speed) / Math.max(0.1, R.speed - W.speed));
+      var g = S01(inst.vS / Math.max(0.1, 0.6 * W.speed));
+      var p = inst.p;
+      for (var i = 0; i < KEYS.length; i++) {
+        var k = KEYS[i], m = lerp(W[k], R[k], r);
+        p[k] = IDLE.hasOwnProperty(k) ? lerp(IDLE[k], m, g) : m;
+      }
+      var pl = makePlan(p, r);
+      inst.psi += dist / (2 * Math.max(0.05, p.stepLen));
+      inst.r = r; inst.g = g; inst.plan = pl;
+      poseSkel(inst.sk, pl, frac(inst.psi));
+      var sk = inst.sk, bones = inst.bones;
+      for (i = 0; i < NB; i++) { var q = sk.lq[i]; bones[i].quaternion.set(q[0], q[1], q[2], q[3]); }
+      bones[0].position.set(sk.lp[0][0], sk.lp[0][1], sk.lp[0][2]);
+    }
+    return { prepare: prepare, instance: instance, update: update, sanitize: sanitize, cloneGait: cloneGait, DEFAULTS: DEFAULTS, RANGES: RANGES, NAMES: NAMES, SC: SC, splitArms: splitArms };
+  })();
+
   // =====================================================================
   // 15. PEOPLE, FREE ROAMING, FIRST/THIRD PERSON, DRIVABLE UNITS
   // =====================================================================
   // Worker model: worker.glb (relative, hosted next to this file). Falls back to a procedural worker.
   var WORLD_LIMIT = 1500;
   var WORKER_R = 0.35;
-  var WALK_SPEED = 1.4, RUN_SPEED = 4.0;
+  var WALK_SPEED = 1.4, RUN_SPEED = 2.8; // run matches the gait's 2.8 m/s / 1.0 m stride (follows Gait JSON "speed")
   var treeColliders = window.__treeColliders || [];
 
   function groundHeightAt(x, z) {
@@ -2647,10 +3002,28 @@
   }
   function inWorld(x, z) { return Math.abs(x) <= WORLD_LIMIT && Math.abs(z) <= WORLD_LIMIT; }
   function workers() { return Registry.list('worker'); }
+  // ---------- worker gait settings (Gait JSON, saved on this device) ----------
+  var GAIT_KEY = 'bjLeaseMap.workerGait.v1';
+  var workerGait = WorkerRigLM.cloneGait(WorkerRigLM.DEFAULTS);
+  function applyGaitSpeeds() { WALK_SPEED = workerGait.walk.speed; RUN_SPEED = Math.max(workerGait.run.speed, workerGait.walk.speed); }
+  try { var _gs = localStorage.getItem(GAIT_KEY); if (_gs) workerGait = WorkerRigLM.sanitize(_gs); } catch (e) { workerGait = WorkerRigLM.cloneGait(WorkerRigLM.DEFAULTS); }
+  applyGaitSpeeds();
+  function setWorkerGait(json) {
+    var g = WorkerRigLM.sanitize(json, workerGait);   // throws on bad JSON
+    workerGait = g; applyGaitSpeeds();
+    try { localStorage.setItem(GAIT_KEY, JSON.stringify(g)); } catch (e) { /* storage unavailable */ }
+    return WorkerRigLM.cloneGait(g);
+  }
+  function resetWorkerGait() {
+    workerGait = WorkerRigLM.cloneGait(WorkerRigLM.DEFAULTS); applyGaitSpeeds();
+    try { localStorage.removeItem(GAIT_KEY); } catch (e) { /* ignore */ }
+    return WorkerRigLM.cloneGait(workerGait);
+  }
+  function gaitJSON() { return JSON.stringify({ format: 'worker-gait-v1', model: 'worker.glb', walk: workerGait.walk, run: workerGait.run }, null, 2); }
   function people() { return Registry.list().filter(function (e) { return Registry.types[e.type].category === 'people'; }); }
 
   // ---------- worker models ----------
-  var workerAsset = { status: 'loading', scene: null, clips: [], skinned: false };
+  var workerAsset = { status: 'loading', scene: null, clips: [], skinned: false, rig: null, rigStatus: 'pending', rigError: null };
   function markShared(root) {
     root.traverse(function (o) {
       if (o.geometry) o.geometry.userData.shared = true;
@@ -2683,6 +3056,13 @@
     return g;
   }
   function instantiateWorkerModel() {
+    if (workerAsset.status === 'ready' && workerAsset.rig) {
+      try {
+        var inst = WorkerRigLM.instance(workerAsset.rig);
+        markShared(inst.group);
+        return inst.group;
+      } catch (err) { workerAsset.rigStatus = 'fallback'; workerAsset.rigError = String(err && err.message || err); }
+    }
     if (workerAsset.status === 'ready' && workerAsset.scene) {
       var src = workerAsset.scene;
       var m = (workerAsset.skinned && THREE.SkeletonUtils && THREE.SkeletonUtils.clone) ? THREE.SkeletonUtils.clone(src) : src.clone(true);
@@ -2703,6 +3083,9 @@
     m.traverse(function (o) { o.userData.entityId = e.id; });
     holder.add(m);
     e.obj.userData.model = m;
+    e.obj.userData.rig = m.userData.rigInst || null;
+    e.obj.userData.rigLast = null;
+    holder.position.y = 0; holder.rotation.z = 0;
     e.obj.userData.mixer = null;
     e.obj.userData.actions = null;
     if (workerAsset.clips.length && !m.userData.procedural) {
@@ -2744,6 +3127,10 @@
         var sk = false;
         gltf.scene.traverse(function (o) { if (o.isSkinnedMesh) sk = true; });
         workerAsset.skinned = sk;
+        if (!sk && !workerAsset.clips.length) {
+          try { if (window.__noWorkerRig) throw new Error('rig disabled'); workerAsset.rig = WorkerRigLM.prepare(gltf.scene); workerAsset.rigStatus = 'ready'; }
+          catch (err) { workerAsset.rig = null; workerAsset.rigStatus = 'fallback'; workerAsset.rigError = String(err && err.message || err); }
+        } else workerAsset.rigStatus = 'skipped';
         workerAsset.status = 'ready';
         workers().forEach(attachWorkerModel);
       }, undefined, function () {
@@ -2988,6 +3375,34 @@
   var btnAddWorker = document.createElement('button');
   btnAddWorker.className = 'btn'; btnAddWorker.id = 'btn-add-worker'; btnAddWorker.type = 'button'; btnAddWorker.textContent = '+ Add Worker';
   $('btn-add').parentNode.insertBefore(btnAddWorker, $('btn-row14'));
+  // ⋯ menu -> Worker gait (paste Gait JSON from the worker editor); kept out of the main phone UI
+  var btnMore = document.createElement('button');
+  btnMore.className = 'btn'; btnMore.id = 'btn-more'; btnMore.type = 'button'; btnMore.textContent = '\u22ef'; btnMore.title = 'More: worker gait settings';
+  btnMore.setAttribute('aria-label', 'More settings');
+  btnMore.style.justifyContent = 'center';
+  $('view-bar').appendChild(btnMore);
+  var gaitModal = document.createElement('div');
+  gaitModal.className = 'modal-backdrop'; gaitModal.id = 'gait-modal';
+  gaitModal.innerHTML = '<div class="modal-card"><div class="modal-header"><h2>Worker walk &amp; run \u2022 Gait JSON</h2>' +
+    '<div style="display:flex;gap:6px"><button class="btn btn-sm btn-primary" id="btn-gait-apply" type="button">Apply</button>' +
+    '<button class="btn btn-sm" id="btn-gait-reset" type="button">Defaults</button>' +
+    '<button class="btn btn-sm" id="btn-gait-close" type="button">Close</button></div></div>' +
+    '<div class="modal-body"><div id="gait-note" style="font-size:11.5px;color:#94a3b8;margin:0 0 6px">Paste the settings JSON from your worker editor (walk / run). Saved on this device.</div>' +
+    '<textarea id="gait-text" spellcheck="false" autocapitalize="off" autocomplete="off" style="min-height:260px"></textarea></div></div>';
+  document.body.appendChild(gaitModal);
+  function openGaitPanel() {
+    $('gait-text').value = gaitJSON();
+    $('gait-note').textContent = 'Paste the settings JSON from your worker editor (walk / run). Saved on this device.' +
+      (workerAsset.rigStatus === 'ready' ? '' : ' (Rig not active: ' + workerAsset.rigStatus + ')');
+    gaitModal.classList.add('open');
+  }
+  btnMore.addEventListener('click', openGaitPanel);
+  $('btn-gait-close').addEventListener('click', function () { gaitModal.classList.remove('open'); });
+  $('btn-gait-reset').addEventListener('click', function () { resetWorkerGait(); $('gait-text').value = gaitJSON(); toast('Gait reset to defaults'); });
+  $('btn-gait-apply').addEventListener('click', function () {
+    try { setWorkerGait($('gait-text').value); $('gait-text').value = gaitJSON(); gaitModal.classList.remove('open'); toast('Gait applied \u2022 walk ' + WALK_SPEED.toFixed(1) + ' m/s, run ' + RUN_SPEED.toFixed(1) + ' m/s'); }
+    catch (err) { toast('That JSON could not be read: ' + (err && err.message || err), true); }
+  });
   function selBtn(id, text) {
     var b = document.createElement('button'); b.className = 'btn btn-sm hidden'; b.id = id; b.type = 'button'; b.textContent = text;
     $('sel-row').insertBefore(b, $('btn-deselect')); return b;
@@ -3305,6 +3720,7 @@
     if (v) v.obj.userData.speed = 0;
     if (w) {
       w.obj.visible = true;
+      w.obj.userData.rigLast = null; // exit jump is not a step
       if (v) {
         var p = localToWorld(v, Registry.types[v.type].drive.exitOffset);
         var rr = resolveCollisions(p[0], p[1], WORKER_R, w.id);
@@ -3327,6 +3743,7 @@
     e.rotationY = (e.rotationY % 360 + 360) % 360;
   }
   function animateWorkerBody(w, dt, moving, running) {
+    if (w.obj.userData.rig) return; // procedural gait: posed every frame from real speed in updateWorkerRigs()
     var holder = w.obj.userData.modelHolder;
     var mixer = w.obj.userData.mixer;
     if (mixer) {
@@ -3348,6 +3765,20 @@
     } else {
       holder.position.y *= 0.8; holder.rotation.z *= 0.8;
     }
+  }
+
+  // pose every rigged worker from how far he actually moved this frame (idle -> walk -> run, no foot skate)
+  function updateWorkerRigs(dt) {
+    workers().forEach(function (w) {
+      var ud = w.obj.userData, rig = ud.rig; if (!rig || ud.rigManual) return;
+      var driving = !!(pm.vehicleId && w.id === pm.workerId);
+      var last = ud.rigLast, x = w.position[0], z = w.position[2];
+      ud.rigLast = [x, z];
+      if (driving || !w.obj.visible) return;                  // hidden in the cab: skip animation
+      var d = last ? Math.hypot(x - last[0], z - last[1]) : 0;
+      if (d > Math.max(0.6, dt * 6)) d = 0;                    // teleport / drag-move / exit vehicle: not a step
+      WorkerRigLM.update(rig, workerGait, d, dt);
+    });
   }
 
   function updateTapWalks(dt) {
@@ -3766,6 +4197,7 @@
     if (pm.mode === 'orbit') { controls.update(dt); controls.apply(); }
     updateTapWalks(dt);
     updateControlled(dt);
+    updateWorkerRigs(dt);
     updatePersonCamera(dt);
     updateEnterPrompt();
     animateValves(dt);
@@ -3814,6 +4246,11 @@
     enterVehicle: enterVehicle,
     exitVehicle: exitVehicle,
     workerAsset: workerAsset,
+    setWorkerGait: setWorkerGait,
+    getWorkerGait: function () { return WorkerRigLM.cloneGait(workerGait); },
+    resetWorkerGait: resetWorkerGait,
+    workerRig: WorkerRigLM,
+    openGaitPanel: function () { openGaitPanel(); },
     isOnPad: onPad,
     firs: firState,
     firColliders: staticColliders
