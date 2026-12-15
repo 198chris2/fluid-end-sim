@@ -3912,7 +3912,7 @@ var SOLID_BOXES=[
   {name:'jersey',minX:-9.0,maxX:-3.0,minZ:-10.6,maxZ:-10.0}
 ];
 // chassis hull in local coords (forks excluded so they can slide into pockets / over the deck)
-var HULL=[{lx:0,lz:1.55,r:1.0},{lx:0,lz:0.3,r:1.08},{lx:0,lz:-1.1,r:1.05},{lx:0,lz:-1.95,r:0.8}];
+var HULL=[{lx:0,lz:0.55,r:1.15},{lx:0,lz:0.3,r:1.08},{lx:0,lz:-1.1,r:1.05},{lx:0,lz:-1.95,r:0.8}];
 function resolveSolidCollisions(cx,cz,h){
   var rx=cx,rz=cz,s=Math.sin(h),c=Math.cos(h);
   for(var it=0;it<2;it++){
@@ -3935,6 +3935,7 @@ function resolveSolidCollisions(cx,cz,h){
         var pal=sim.boxes[p];
         if(pal.carried)continue;
         // crates stacked up high are not hit by chassis unless low
+        if(i===0)continue; // forward hull circle reaches into the fork area; crate contact there is handled by forks/uprights
         var px=wx-pal.x,pz=wz-pal.z,pd=Math.hypot(px,pz),pm=hc.r+0.62;
         if(pd<pm&&pd>1e-4){rx+=px*(pm-pd)/pd;rz+=pz*(pm-pd)/pd;}
       }
@@ -4230,28 +4231,55 @@ function requestLiftPickup(){
   liftTapRequested=true;
 }
 function tryPickupNow(src){
+  // pickup only when the tines are really under the crate (most of the tine length inserted).
+  // No long-range assist and no moving the truck or the crate.
   if(sim.carryingIndex>=0)return false;
-  var i=findAlignedCrate();
-  if(i<0){
-    i=findAssistCrate();
-    if(i>=0)assistAlign(i);
-  }
-  if(i>=0){
-    // forks low enough to be under the deck
-    var sc=forkInfo.liftScale||1;
-    var wantTop=sim.boxes[i].y+PAL.runnerH*0.6;
-    if(forkState().top>wantTop+0.05||forkState().top<sim.boxes[i].y-0.02)setLift((wantTop-forkInfo.baseTopY)/sc);
-    pickUp(i);
-    if(forkState().top<sim.boxes[i].y+0.45)setLift(sim.liftHeight+0.5/sc);
-    return true;
+  for(var i=0;i<sim.boxes.length;i++){
+    var b=sim.boxes[i];
+    if(b.carried)continue;
+    if(forksReadyToLift(b)){pickUp(i);return true;}
   }
   return false;
 }
 
+// fraction of each tine length that lies inside the pallet footprint (along the entry axis)
+function insertionFrac(b){
+  var cs=Math.cos(b.heading),sn=Math.sin(b.heading);
+  var fdx=Math.sin(sim.heading),fdz=Math.cos(sim.heading);
+  var lx=fdx*cs-fdz*sn, lz=fdx*sn+fdz*cs;
+  var alongZ=Math.abs(lz)>Math.abs(lx);
+  var worst=1;
+  for(var f=0;f<2;f++){
+    var blx=forkInfo.bladeX[f]+sim.sideShift;
+    var heel=localToWorld(blx,forkInfo.heelZ,{x:0,z:0});
+    var tip=localToWorld(blx,forkInfo.tipZ,{x:0,z:0});
+    var N=20,hits=0;
+    for(var k=0;k<N;k++){
+      var t=(k+0.5)/N;
+      var wx=heel.x+(tip.x-heel.x)*t, wz=heel.z+(tip.z-heel.z)*t;
+      var dx=wx-b.x,dz=wz-b.z;
+      var px=dx*cs-dz*sn, pz=dx*sn+dz*cs;
+      if(Math.abs(px)<=PAL.halfX+0.02&&Math.abs(pz)<=PAL.halfZ+0.02)hits++;
+    }
+    worst=Math.min(worst,hits/N);
+  }
+  return worst;
+}
+var MIN_INSERT=0.7;
+function forksReadyToLift(b){
+  if(!forksInPocketRelaxed(b))return false;
+  if(!forksInsertedHoriz(b))return false;
+  return insertionFrac(b)>=MIN_INSERT;
+}
+function forkTipsNearCrate(){
+  var tip=localToWorld(0,forkInfo.tipZ,{x:0,z:0});
+  for(var i=0;i<sim.boxes.length;i++){var b=sim.boxes[i];if(!b.carried&&Math.hypot(b.x-tip.x,b.z-tip.z)<1.6)return true;}
+  return false;
+}
 function anyCrateOnForks(){
   for(var i=0;i<sim.boxes.length;i++){
     var b=sim.boxes[i];if(b.carried)continue;
-    if(forksInPocketRelaxed(b))return i;
+    if(forksReadyToLift(b))return i;
   }
   return -1;
 }
@@ -4402,9 +4430,8 @@ function pickUp(i,why){
   var s=Math.sin(sim.heading),c=Math.cos(sim.heading);
   var dx=b.x-sim.x,dz=b.z-sim.z;
   b.carryLat=dx*c-dz*s; b.carryLon=dx*s+dz*c;
-  b.carryLat=Math.max(-0.25,Math.min(0.25,b.carryLat-sim.sideShift))+sim.sideShift;
-  var mid=(forkInfo.heelZ+forkInfo.tipZ)/2;
-  b.carryLon=Math.max(forkInfo.heelZ+0.45,Math.min(forkInfo.tipZ-0.35,b.carryLon));
+  // keep the crate exactly where it sits relative to the forks (no snap)
+  b.carryYOff=b.y-forkState().top;
   b.carryLift=sim.liftHeight;
   b.carryBase=b.y;
   b.heading=Math.round((b.heading-sim.heading)/(Math.PI/2))*(Math.PI/2)+sim.heading;
@@ -4454,7 +4481,7 @@ function updateCrates(dt){
       // latch engagement while the forks are low inside the pocket, so a slow frame cannot skip the pickup window
       if(sim.carryingIndex<0&&forksInPocket(b)){b.engaged=true;}
       if(b.engaged&&!forksInsertedHoriz(b))b.engaged=false;
-      if(sim.carryingIndex<0&&b.engaged&&fs.top>=b.y+PAL.runnerH-0.004){
+      if(sim.carryingIndex<0&&b.engaged&&fs.top>=b.y+PAL.runnerH-0.004&&insertionFrac(b)>=MIN_INSERT){
         b.engaged=false;
         pickUp(i);
       }
@@ -4465,16 +4492,14 @@ function updateCrates(dt){
     }
     if(b.carried){
       b.relHead=Math.round(b.relHead/(Math.PI/2))*(Math.PI/2);
-      var quarter=Math.abs(Math.sin(b.relHead))>0.5;
-      var halfDepth=quarter?PAL.halfX:PAL.halfZ;
-      var lat=sim.sideShift;
-      var lon=Math.max((forkInfo.heelZ+forkInfo.tipZ)/2,(forkInfo.heelZ+0.10)+halfDepth+0.03);
-      var w=localToWorld(lat,lon,{x:0,z:0});
+      // carried crate stays at the spot on the forks where it was picked up; it only rises/lowers with the forks
+      var dSide=sim.sideShift-(b.relSide||0);
+      var w=localToWorld(b.carryLat+dSide,b.carryLon,{x:0,z:0});
       b.x=w.x;b.z=w.z;
       b.heading=sim.heading+b.relHead;
       var rise=sim.liftHeight-b.carryLift;
       var forkTopNow=forkState().top;
-      b.y=forkTopNow; // pallet bottom rests on the tine top surface
+      b.y=forkTopNow+(b.carryYOff||0);
       followStack(b);
       var sup=supportUnder(i);
       // lowering onto a support releases the crate
@@ -4499,8 +4524,8 @@ function updateCrates(dt){
   var ci=sim.carryingIndex;
   var ls=$('loadstatus');
   if(ci>=0){ls.textContent='CARRYING: '+sim.boxes[ci].id+' · LIFT '+sim.liftHeight.toFixed(2)+' m';ls.classList.add('carry');ls.classList.remove('ready');}
-  else if(findAlignedCrate()>=0){ls.textContent='CRATE IN POCKET – tap LIFT';ls.classList.add('carry');ls.classList.add('ready');}
-  else if(findAssistCrate()>=0){ls.textContent='NEAR CRATE – tap LIFT to pick up';ls.classList.remove('carry');}
+  else if(anyCrateOnForks()>=0){ls.textContent='CRATE IN POCKET – tap LIFT';ls.classList.add('carry');ls.classList.add('ready');}
+  else if(forkTipsNearCrate()){ls.textContent='SLIDE FORKS FULLY INTO THE PALLET';ls.classList.remove('carry');}
   else{ls.textContent='Drive forks under a crate';ls.classList.remove('carry');ls.classList.remove('ready');}
 }
 
@@ -4516,13 +4541,9 @@ function stepSharedPhysics(dt){
   var thr=joyCurve(joy.y), stIn=joyCurve(joy.x);
   if(keys.forward)thr=1; if(keys.reverse)thr=-1;
   if(keys.left)stIn=-1; if(keys.right)stIn=1;
-  var prec=precisionMode();
+  // no precision slow-down: loaded and unloaded speeds follow the gear caps
   var gcap=GEAR_SPEEDS[sim.gear-1];
   var target=thr>=0?thr*gcap:thr*TOP_REV;
-  if(prec){
-    var pcap=TOP_FWD*PRECISION_FACTOR;
-    if(thr>=0)target=thr*Math.min(gcap,pcap); else target=thr*Math.min(TOP_REV,pcap);
-  }
   var acc=(Math.abs(thr)>0.001?DRIVE_ACC*GEAR_ACC[sim.gear-1]:(Math.abs(sim.speed)>0.6?DRIVE_BRAKE_FAST:DRIVE_BRAKE));
   if(keys.brake){sim.speed*=Math.max(0,1-10*dt);if(Math.abs(sim.speed)<0.03)sim.speed=0;}
   else{
