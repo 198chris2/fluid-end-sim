@@ -6,10 +6,12 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b1220">
+<link rel="icon" href="data:,">
 <title>BJ Energy Solutions • Frac Lease Map (Phase 1)</title>
 <!--
-  FRAC LEASE MAP - PHASE 1 (empty lease + wellheads)
-  1 unit = 1 meter. Pad centered at X=0, Z=0. Grade (pad surface) at Y=0.000 m.
+  FRAC LEASE MAP - PHASE 1, ROUND 2 (empty 14-well lease + wellheads)
+  1 unit = 1 meter. Pad 240 m x 180 m centered at X=0, Z=0. Grade (pad surface) at Y=0.000 m.
   Coordinates: +X = East, +Z = South (entrance / county road side), +Y = up.
   Self-contained single file: only external dependency is three.js r128 (multi-CDN fallback).
 -->
@@ -17,17 +19,38 @@
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
-    background: #8a9a6b; color: #f8fafc;
+    background: #0b1220; color: #f8fafc;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
     overscroll-behavior: none;
   }
-  #fallback2d, #gl-canvas {
-    position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none;
-  }
+  #fallback2d, #gl-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
   #gl-canvas { cursor: grab; }
   #gl-canvas:active { cursor: grabbing; }
   #gl-canvas.placing { cursor: crosshair; }
+
+  /* Frame-0 / loading overlay */
+  #loader {
+    position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center;
+    pointer-events: none; transition: opacity 0.6s ease;
+  }
+  #loader.done { opacity: 0; }
+  .loader-card {
+    background: rgba(11, 18, 32, 0.78); border: 1px solid rgba(148, 163, 184, 0.35);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+    border-radius: 20px; padding: 18px 26px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+    min-width: 230px;
+  }
+  .loader-logo {
+    display: inline-block; background: #15499f; color: #fff; font-weight: 900; letter-spacing: 1px;
+    padding: 6px 14px; border-radius: 8px; font-size: 18px; border: 2px solid #dbeafe;
+  }
+  .loader-title { margin-top: 10px; font-size: 15px; font-weight: 800; }
+  .loader-sub { margin-top: 3px; font-size: 11px; color: #93c5fd; font-family: ui-monospace, Menlo, monospace; }
+  .loader-bar { margin-top: 12px; height: 4px; border-radius: 4px; background: rgba(148,163,184,0.3); overflow: hidden; }
+  .loader-bar span { display: block; height: 100%; width: 40%; background: linear-gradient(90deg, #15499f, #60a5fa); border-radius: 4px;
+    animation: slide 1.1s ease-in-out infinite; }
+  @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
 
   /* Top bar */
   .top-bar {
@@ -35,91 +58,81 @@
     z-index: 20; pointer-events: none;
     display: flex; align-items: flex-start; justify-content: space-between; gap: 6px;
   }
+  .glass {
+    background: rgba(11, 18, 32, 0.72); border: 1px solid rgba(148, 163, 184, 0.28);
+    -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3);
+    box-shadow: 0 8px 24px rgba(2, 6, 23, 0.35), inset 0 1px 0 rgba(255,255,255,0.06);
+  }
   .title-pill, .status-pill {
-    display: inline-flex; align-items: center; gap: 7px;
-    background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(148, 163, 184, 0.35);
-    border-radius: 9999px; padding: 6px 12px;
-    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.28);
+    display: inline-flex; align-items: center; gap: 7px; border-radius: 9999px; padding: 7px 13px;
     font-size: 12px; font-weight: 700; color: #f8fafc; white-space: nowrap;
-    overflow: hidden; text-overflow: ellipsis; max-width: 62vw;
+    overflow: hidden; text-overflow: ellipsis; max-width: 64vw;
   }
-  .brand-dot { width: 10px; height: 10px; border-radius: 3px; background: #15499f; border: 1.5px solid #dbeafe; flex-shrink: 0; }
-  .status-pill {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
-    color: #bfdbfe; border-color: rgba(96, 165, 250, 0.55);
-  }
-  .loading-note {
-    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
-    z-index: 15; pointer-events: none; background: rgba(15,23,42,0.85); color: #e2e8f0;
-    padding: 8px 14px; border-radius: 12px; font-size: 12px; font-weight: 600;
-  }
+  .brand-dot { width: 12px; height: 12px; border-radius: 4px; background: linear-gradient(135deg, #2563eb, #15499f); border: 1.5px solid #dbeafe; flex-shrink: 0; }
+  .status-pill { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: #bfdbfe; border-color: rgba(96, 165, 250, 0.5); }
 
-  /* Camera preset bar (right side) */
+  /* Camera preset bar */
   .view-bar {
-    position: fixed; right: 8px; top: calc(max(8px, env(safe-area-inset-top)) + 44px);
-    z-index: 20; display: flex; flex-direction: column; gap: 6px; align-items: flex-end;
+    position: fixed; right: 8px; top: calc(max(8px, env(safe-area-inset-top)) + 46px);
+    z-index: 20; display: flex; flex-direction: column; gap: 6px; align-items: stretch;
+    padding: 6px; border-radius: 16px;
   }
+  .view-bar .btn { justify-content: flex-start; }
 
   /* Bottom dock */
   .dock {
     position: fixed; bottom: max(8px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
     z-index: 20; display: flex; flex-direction: column; align-items: center; gap: 6px;
     width: max-content; max-width: calc(100vw - 12px);
-    background: rgba(15, 23, 42, 0.94); border: 1px solid rgba(148, 163, 184, 0.35);
-    border-radius: 18px; padding: 8px 10px;
-    box-shadow: 0 14px 32px rgba(15, 23, 42, 0.42);
+    border-radius: 20px; padding: 8px 10px;
   }
   .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
   .sel-row { border-bottom: 1px solid rgba(148,163,184,0.25); padding-bottom: 6px; width: 100%; }
-  .sel-title {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 800;
-    color: #fde68a; padding: 0 4px;
-  }
+  .sel-title { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 800; color: #fde68a; padding: 0 4px; }
   .btn {
-    appearance: none; border: 1px solid rgba(100, 116, 139, 0.65); background: rgba(30, 41, 59, 0.96);
+    appearance: none; border: 1px solid rgba(148, 163, 184, 0.35); background: rgba(30, 41, 59, 0.75);
     color: #f1f5f9; font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1;
-    min-height: 36px; padding: 8px 12px; border-radius: 9999px; cursor: pointer; white-space: nowrap;
-    transition: transform 0.08s ease, background 0.15s ease;
+    min-height: 36px; padding: 8px 12px; border-radius: 12px; cursor: pointer; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
   }
+  .btn svg { width: 15px; height: 15px; flex-shrink: 0; }
   .btn:active { transform: scale(0.95); }
-  .btn.on { background: #15499f; border-color: #93c5fd; color: #fff; }
-  .btn-primary { background: #15499f; border-color: #60a5fa; color: #fff; font-weight: 800; }
-  .btn-primary.armed { background: #f59e0b; border-color: #fde68a; color: #1f1300; }
-  .btn-danger { background: rgba(239, 68, 68, 0.28); border-color: rgba(248, 113, 113, 0.8); color: #fecaca; }
-  .btn-good { background: rgba(16, 185, 129, 0.26); border-color: rgba(52, 211, 153, 0.78); color: #a7f3d0; }
+  .btn.on { background: rgba(21, 73, 159, 0.85); border-color: #93c5fd; color: #fff; }
+  .btn-primary { background: linear-gradient(180deg, #1d5cc4, #15499f); border-color: #60a5fa; color: #fff; font-weight: 800;
+    box-shadow: 0 4px 14px rgba(21, 73, 159, 0.55); }
+  .btn-primary.armed { background: linear-gradient(180deg, #fbbf24, #f59e0b); border-color: #fde68a; color: #1f1300; }
+  .btn-danger { background: rgba(153, 27, 27, 0.45); border-color: rgba(248, 113, 113, 0.6); color: #fecaca; }
+  .btn-good { background: rgba(6, 95, 70, 0.55); border-color: rgba(52, 211, 153, 0.6); color: #a7f3d0; }
   .btn-sm { min-height: 32px; padding: 6px 10px; font-size: 11.5px; }
-  .view-bar .btn { background: rgba(15, 23, 42, 0.9); }
+  .view-bar .btn { background: rgba(30, 41, 59, 0.6); min-height: 32px; padding: 6px 10px; font-size: 11.5px; }
   input.name-input {
-    width: 96px; min-height: 32px; border-radius: 9999px; border: 1px solid #60a5fa;
-    background: #0b1220; color: #fff; padding: 4px 10px; font-size: 16px; font-weight: 700;
-    text-align: center; outline: none;
+    width: 100px; min-height: 32px; border-radius: 10px; border: 1px solid #60a5fa;
+    background: #0b1220; color: #fff; padding: 4px 10px; font-size: 16px; font-weight: 700; text-align: center; outline: none;
   }
   .hint {
     position: fixed; left: 50%; transform: translateX(-50%);
-    top: calc(max(8px, env(safe-area-inset-top)) + 44px);
+    top: calc(max(8px, env(safe-area-inset-top)) + 46px);
     z-index: 25; background: rgba(245, 158, 11, 0.95); color: #1f1300;
     font-size: 12px; font-weight: 800; padding: 7px 14px; border-radius: 9999px;
-    display: none; pointer-events: none; max-width: 70vw; text-align: center;
+    display: none; pointer-events: none; max-width: 62vw; text-align: center;
   }
   .hint.show { display: block; }
   .toast {
     position: fixed; left: 50%; transform: translate(-50%, -12px);
-    top: calc(max(8px, env(safe-area-inset-top)) + 84px);
-    z-index: 60; background: #10b981; color: #022c22; font-size: 12px; font-weight: 700;
+    top: calc(max(8px, env(safe-area-inset-top)) + 88px);
+    z-index: 60; background: rgba(16, 185, 129, 0.96); color: #022c22; font-size: 12px; font-weight: 700;
     padding: 8px 14px; border-radius: 9999px; opacity: 0; pointer-events: none;
     transition: opacity 0.25s ease, transform 0.25s ease; max-width: 90vw; text-align: center;
   }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
   .toast.err { background: #ef4444; color: #fff; }
-
   #error-box {
-    display: none; position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%);
+    display: none; position: fixed; left: 50%; bottom: 130px; transform: translateX(-50%);
     z-index: 50; background: #7f1d1d; border: 1px solid #f87171; color: #fef2f2;
     padding: 12px 16px; border-radius: 14px; font-size: 13px; max-width: 90vw; text-align: center;
   }
   .hidden { display: none !important; }
-
-  /* Export preview modal (fallback when a file download isn't possible, e.g. some iOS in-app views) */
   .modal-backdrop {
     position: fixed; inset: 0; z-index: 40; display: none; align-items: center; justify-content: center;
     padding: 14px; background: rgba(2, 6, 23, 0.86);
@@ -127,8 +140,7 @@
   .modal-backdrop.open { display: flex; }
   .modal-card {
     width: 100%; max-width: 720px; max-height: 84vh; background: #0f172a;
-    border: 1px solid rgba(71, 85, 105, 0.85); border-radius: 18px;
-    display: flex; flex-direction: column; overflow: hidden;
+    border: 1px solid rgba(71, 85, 105, 0.85); border-radius: 18px; display: flex; flex-direction: column; overflow: hidden;
   }
   .modal-header { padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid #1e293b; }
   .modal-header h2 { margin: 0; font-size: 14px; }
@@ -137,29 +149,37 @@
     width: 100%; height: 50vh; background: #060a12; color: #e2e8f0; border: 1px solid #1e293b; border-radius: 10px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; user-select: text; -webkit-user-select: text;
   }
+  @media (max-height: 480px) { .view-bar { flex-direction: row; top: auto; bottom: 8px; right: 8px; } }
 </style>
 </head>
 <body>
   <!-- FRAME 0: immediate 2D plan fallback drawn before/while three.js loads, so the page never opens black -->
   <canvas id="fallback2d"></canvas>
-  <div id="loading-note" class="loading-note">Loading 3D lease…</div>
+  <div id="loader">
+    <div class="loader-card">
+      <div class="loader-logo">BJ</div>
+      <div class="loader-title" id="loading-note">Loading 3D lease…</div>
+      <div class="loader-sub">FRAC LEASE MAP • 14-WELL PAD • 1:1 METRIC</div>
+      <div class="loader-bar"><span></span></div>
+    </div>
+  </div>
   <canvas id="gl-canvas" class="hidden"></canvas>
 
   <div class="top-bar">
-    <div class="title-pill"><span class="brand-dot"></span><span>BJ Energy Solutions • Frac Lease Map</span></div>
-    <div class="status-pill" id="status-pill">Phase 1 • 0 wells</div>
+    <div class="title-pill glass"><span class="brand-dot"></span><span>BJ Energy Solutions • Frac Lease Map</span></div>
+    <div class="status-pill glass" id="status-pill">Phase 1 • 0 wells</div>
   </div>
 
   <div class="hint" id="hint">Tap on the pad to place a wellhead</div>
 
-  <div class="view-bar" id="view-bar">
-    <button class="btn btn-sm" data-view="overhead" type="button">Overhead</button>
-    <button class="btn btn-sm" data-view="entrance" type="button">Entrance</button>
-    <button class="btn btn-sm" data-view="corner" type="button">3/4 Corner</button>
-    <button class="btn btn-sm" data-view="wellhead" type="button">Wellhead</button>
+  <div class="view-bar glass" id="view-bar">
+    <button class="btn" data-view="overhead" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18"/></svg>Overhead</button>
+    <button class="btn" data-view="entrance" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21V5h16v16"/><path d="M9 21V11h6v10"/></svg>Entrance</button>
+    <button class="btn" data-view="corner" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg>3/4 Corner</button>
+    <button class="btn" data-view="wellhead" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg>Wellhead</button>
   </div>
 
-  <nav class="dock" aria-label="Lease map controls">
+  <nav class="dock glass" aria-label="Lease map controls">
     <div class="row sel-row hidden" id="sel-row">
       <span class="sel-title" id="sel-title">Well 1H</span>
       <input class="name-input hidden" id="name-input" maxlength="24" aria-label="Well name">
@@ -172,13 +192,14 @@
     </div>
     <div class="row">
       <button class="btn btn-primary" id="btn-add" type="button">+ Add Wellhead</button>
-      <button class="btn on" id="btn-snap" type="button">Snap 10 m: ON</button>
+      <button class="btn" id="btn-row14" type="button">Lay out 14-well row</button>
+      <button class="btn on" id="btn-snap" type="button">Snap 7.6 m: ON</button>
       <button class="btn on" id="btn-labels" type="button">Labels: ON</button>
       <button class="btn" id="btn-wells" type="button">Wells ▸</button>
     </div>
     <div class="row">
-      <button class="btn btn-good" id="btn-export" type="button">Export .json</button>
-      <button class="btn" id="btn-import" type="button">Import .json</button>
+      <button class="btn btn-good" id="btn-export" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 20h16"/></svg>Export .json</button>
+      <button class="btn" id="btn-import" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 20h16"/></svg>Import .json</button>
       <button class="btn btn-danger" id="btn-clear" type="button">Clear Wells</button>
       <input type="file" id="import-file" accept=".json,application/json,text/plain" class="hidden">
     </div>
@@ -210,20 +231,20 @@
       c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
       var g = c.getContext('2d'); if (!g) return;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      g.fillStyle = '#8a9a6b'; g.fillRect(0, 0, w, h);
-      var s = Math.min(w / 170, h / 190);
-      var cx = w / 2, cy = h / 2 + 10;
+      var bg = g.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, '#7f9160'); bg.addColorStop(1, '#6f8150');
+      g.fillStyle = bg; g.fillRect(0, 0, w, h);
+      var s = Math.min(w / 330, h / 330);
+      var cx = w / 2, cy = h / 2 - 6;
       function R(x0, z0, x1, z1, col) { g.fillStyle = col; g.fillRect(cx + x0 * s, cy + z0 * s, (x1 - x0) * s, (z1 - z0) * s); }
-      R(-66, -51, 66, 51, '#8f7a58');          // berm
-      R(-60, -45, 60, 45, '#b9a684');          // pad
-      R(-7, 51, 7, 84, '#b9a684');             // lease road
-      R(-90, 84, 90, 92, '#4b4f55');           // county road
-      g.strokeStyle = 'rgba(255,255,255,0.18)'; g.lineWidth = 1;
-      for (var x = -60; x <= 60; x += 10) { g.beginPath(); g.moveTo(cx + x * s, cy - 45 * s); g.lineTo(cx + x * s, cy + 45 * s); g.stroke(); }
-      for (var z = -45; z <= 45; z += 10) { g.beginPath(); g.moveTo(cx - 60 * s, cy + z * s); g.lineTo(cx + 60 * s, cy + z * s); g.stroke(); }
-      g.fillStyle = '#15499f'; g.fillRect(cx + 10 * s, cy + 52 * s, 6 * s, 2.2 * s);
-      g.fillStyle = '#e2e8f0'; g.font = 'bold 12px sans-serif'; g.textAlign = 'center';
-      g.fillText('FRAC LEASE MAP • plan view', cx, cy - 56 * s);
+      R(-128, -98, 128, 98, '#8f7a58');
+      R(-120, -90, 120, 90, '#c2ad86');
+      R(-8, 98, 8, 140, '#b9a684');
+      R(-170, 140, 170, 149, '#4b4f55');
+      g.strokeStyle = 'rgba(255,255,255,0.14)'; g.lineWidth = 1;
+      for (var x = -121.6; x <= 121.6; x += 7.6) { g.beginPath(); g.moveTo(cx + x * s, cy - 90 * s); g.lineTo(cx + x * s, cy + 90 * s); g.stroke(); }
+      for (var z = -91.2; z <= 91.2; z += 7.6) { g.beginPath(); g.moveTo(cx - 120 * s, cy + z * s); g.lineTo(cx + 120 * s, cy + z * s); g.stroke(); }
+      g.fillStyle = '#15499f'; g.fillRect(cx + 12 * s, cy + 104 * s, 8 * s, 2.6 * s);
     }
     draw();
     window.addEventListener('resize', function () { if (!window.__lease3dReady) draw(); });
@@ -251,6 +272,7 @@
   // 0. BOOT / ERRORS
   // =====================================================================
   var errorBox = document.getElementById('error-box');
+  var loader = document.getElementById('loader');
   function showError(msg) { errorBox.textContent = msg; errorBox.style.display = 'block'; }
   if (typeof THREE === 'undefined') {
     document.getElementById('loading-note').textContent = '3D engine could not load (offline?). Showing 2D plan view.';
@@ -261,17 +283,13 @@
   var isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
     (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  var lowPower = isMobile;
 
   var glCanvas = document.getElementById('gl-canvas');
   var fallback2d = document.getElementById('fallback2d');
   var renderer;
   try {
-    renderer = new THREE.WebGLRenderer({
-      canvas: glCanvas,
-      antialias: !isMobile,
-      alpha: false,
-      powerPreference: 'default'
-    });
+    renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: !isMobile, alpha: false, powerPreference: 'default' });
   } catch (err) {
     document.getElementById('loading-note').textContent = 'WebGL unavailable on this device. Showing 2D plan view.';
     showError('WebGL initialization failed: ' + (err && err.message ? err.message : String(err)));
@@ -282,27 +300,32 @@
   renderer.toneMapping = THREE.LinearToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.outputEncoding = THREE.sRGBEncoding;
-  renderer.shadowMap.enabled = false;
+  var SHADOWS = true;
+  renderer.shadowMap.enabled = SHADOWS;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
+  var SKY_HORIZON = 0xd6e2ec;
   var scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xbcd3ea);
-  scene.fog = new THREE.Fog(0xbcd3ea, 320, 900);
+  scene.fog = new THREE.Fog(SKY_HORIZON, 520, 2100);
 
-  var camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 2000);
+  var camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 6000);
 
   // =====================================================================
   // 1. LEASE GEOMETRY CONSTANTS (meters)
   // =====================================================================
   var LEASE = {
-    name: 'Frac Lease',
-    pad: { width: 120, depth: 90, thickness: 0.3, surfaceY: 0.0 },   // X: -60..60, Z: -45..45
-    berm: { width: 6, height: 0.8 },
-    leaseRoad: { width: 14, zStart: 51, zEnd: 84 },
-    countyRoad: { width: 8, zCenter: 88, length: 400 },
-    entrance: { x: 0, z: 51 },
-    wellSpacing: 10
+    name: 'Frac Lease (14-well pad)',
+    pad: { width: 240, depth: 180, thickness: 0.35, surfaceY: 0.0 },   // X: -120..120, Z: -90..90
+    skirt: { width: 4 },
+    berm: { width: 5, height: 0.9, offset: 4 },                        // berm sits just outside the skirt
+    leaseRoad: { width: 16, zStart: 90, zEnd: 140 },
+    countyRoad: { width: 9, zCenter: 145, length: 900 },
+    entrance: { x: 0, z: 99 },
+    wellSpacing: 7.6,            // 25 ft surface spacing
+    wellRow: { count: 14, z: -30 } // suggested row, north of centre so the frac spread has room on the south side
   };
   var PAD_HX = LEASE.pad.width / 2, PAD_HZ = LEASE.pad.depth / 2;
+  var BERM_IN = LEASE.berm.offset, BERM_OUT = LEASE.berm.offset + LEASE.berm.width;
   var STORAGE_KEY = 'bj_frac_lease_map_v1';
 
   var COLORS = {
@@ -312,106 +335,317 @@
     epdmBlack: '#141414',
     handwheelRed: '#c8202a',
     handwheelBlue: '#15499f',
-    caliche: '#b9a684',
+    caliche: '#c2ad86',
     berm: '#8f7a58',
-    grass: '#7f915f',
+    grass: '#7d8a55',
     asphalt: '#3f4349',
     valveGreen: '#1f9d55',
-    safetyYellow: '#f2c200'
+    safetyYellow: '#f2c200',
+    plywood: '#b58b55',
+    corrugatedSteel: '#8d9298'
   };
 
   // =====================================================================
-  // 2. SHARED PROCEDURAL TEXTURES (no bumpMap anywhere)
+  // 2. SHARED PROCEDURAL TEXTURES (no bumpMap / normalMap anywhere)
   // =====================================================================
   var TEX = {};
-  var MAX_ANISO = Math.min(4, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1);
+  var MAX_ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1);
   function seeded(seed) { var s = seed >>> 0; return function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
-
   function makeCanvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
 
-  function gravelTexture() {
-    if (TEX.gravel) return TEX.gravel;
-    var c = makeCanvas(512, 512), g = c.getContext('2d'), rnd = seeded(7);
-    g.fillStyle = '#b8a583'; g.fillRect(0, 0, 512, 512);
+  // tileable value noise / fbm (period in lattice cells)
+  function hash2(ix, iy, seed) {
+    var h = Math.imul(ix, 374761393) ^ Math.imul(iy, 668265263) ^ Math.imul(seed, 1442695041);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  function pmod(a, p) { return ((a % p) + p) % p; }
+  function vnoise(x, y, px, py, seed) {
+    var ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+    var ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    var x0 = pmod(ix, px), x1 = pmod(ix + 1, px), y0 = pmod(iy, py), y1 = pmod(iy + 1, py);
+    var a = hash2(x0, y0, seed), b = hash2(x1, y0, seed), c = hash2(x0, y1, seed), d = hash2(x1, y1, seed);
+    return (a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy;
+  }
+  function fbm(x, y, baseCells, octaves, seed) {
+    var sum = 0, amp = 0.5, norm = 0, cells = baseCells;
+    for (var o = 0; o < octaves; o++) {
+      sum += amp * vnoise(x * cells, y * cells, cells, cells, seed + o * 17);
+      norm += amp; amp *= 0.5; cells *= 2;
+    }
+    return sum / norm;
+  }
+  // fill a canvas from a per-pixel callback returning [r,g,b]
+  function paintNoise(c, fn) {
+    var g = c.getContext('2d'), W = c.width, H = c.height;
+    var img = g.createImageData(W, H), d = img.data;
+    for (var y = 0; y < H; y++) {
+      for (var x = 0; x < W; x++) {
+        var col = fn(x / W, y / H, x, y);
+        var i = (y * W + x) * 4;
+        d[i] = col[0]; d[i + 1] = col[1]; d[i + 2] = col[2]; d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    return g;
+  }
+  function clamp255(v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+  function finishTex(c, rx, ry) {
+    var t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(rx || 1, ry || 1);
+    t.encoding = THREE.sRGBEncoding;
+    t.anisotropy = MAX_ANISO;
+    return t;
+  }
+  // draw something at all 9 wrap offsets so strokes tile seamlessly
+  function wrapped(g, W, H, fn) {
+    for (var ox = -1; ox <= 1; ox++) for (var oy = -1; oy <= 1; oy++) {
+      g.save(); g.translate(ox * W, oy * H); fn(); g.restore();
+    }
+  }
+
+  function calicheTexture() {
+    if (TEX.caliche) return TEX.caliche;
+    var S = lowPower ? 1024 : 1024;
+    var c = makeCanvas(S, S), rnd = seeded(7);
+    var g = paintNoise(c, function (u, v) {
+      var n = fbm(u, v, 4, 5, 3);
+      var m = fbm(u + 0.37, v + 0.11, 16, 3, 9);
+      var fine = hash2((u * S) | 0, (v * S) | 0, 5);
+      var base = [196, 176, 140];
+      var k = 0.84 + n * 0.26 + (m - 0.5) * 0.12 + (fine - 0.5) * 0.09;
+      // damp/dark patches
+      var wet = fbm(u + 0.7, v + 0.3, 3, 3, 21);
+      if (wet > 0.62) k *= 1 - (wet - 0.62) * 0.9;
+      return [clamp255(base[0] * k), clamp255(base[1] * k), clamp255(base[2] * k * 0.98)];
+    });
+    // scattered stones with tiny shadow
+    for (var i = 0; i < 5200; i++) {
+      var x = rnd() * S, y = rnd() * S, r = 0.8 + rnd() * rnd() * 4.2, t = rnd();
+      var col = t < 0.35 ? 'rgba(236,228,208,' : t < 0.65 ? 'rgba(128,112,86,' : t < 0.85 ? 'rgba(160,150,132,' : 'rgba(96,84,66,';
+      wrapped(g, S, S, function () {
+        g.fillStyle = 'rgba(70,58,40,0.28)'; g.beginPath(); g.ellipse(x + 0.8, y + 0.9, r, r * 0.8, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = col + (0.55 + rnd() * 0.35) + ')'; g.beginPath(); g.ellipse(x, y, r, r * 0.8, rnd() * 3, 0, Math.PI * 2); g.fill();
+      });
+    }
+    var ct = finishTex(c, 1, 1);
+    ct.wrapS = ct.wrapT = THREE.MirroredRepeatWrapping;
+    TEX.caliche = ct;
+    return TEX.caliche;
+  }
+
+  function terrainTexture() {
+    if (TEX.terrain) return TEX.terrain;
+    var S = 1024, rnd = seeded(19);
+    var c = makeCanvas(S, S);
+    var g = paintNoise(c, function (u, v, x, y) {
+      var n = fbm(u, v, 3, 5, 11);
+      var m = fbm(u + 0.2, v + 0.6, 24, 3, 4);
+      var fine = hash2(x, y, 8);
+      // grass base with dry patches and bare dirt patches
+      var grass = [118, 128, 76], dry = [160, 146, 92], dirt = [146, 122, 86];
+      var t = Math.max(0, Math.min(1, (n - 0.35) * 2.2));
+      var r = grass[0] + (dry[0] - grass[0]) * t, gg = grass[1] + (dry[1] - grass[1]) * t, b = grass[2] + (dry[2] - grass[2]) * t;
+      var bare = fbm(u + 0.5, v + 0.9, 6, 3, 31);
+      if (bare > 0.6) { var q = Math.min(1, (bare - 0.6) * 4); r += (dirt[0] - r) * q; gg += (dirt[1] - gg) * q; b += (dirt[2] - b) * q; }
+      var k = 0.9 + (m - 0.5) * 0.22 + (fine - 0.5) * 0.1;
+      return [clamp255(r * k), clamp255(gg * k), clamp255(b * k)];
+    });
+    // grass blades / scrub specks
     for (var i = 0; i < 9000; i++) {
-      var v = rnd();
-      g.fillStyle = v < 0.33 ? 'rgba(120,100,72,0.55)' : v < 0.66 ? 'rgba(222,210,186,0.6)' : 'rgba(150,138,116,0.5)';
-      var r = 1 + rnd() * 2.6;
-      g.beginPath(); g.arc(rnd() * 512, rnd() * 512, r, 0, Math.PI * 2); g.fill();
+      var x = rnd() * S, y = rnd() * S, t2 = rnd();
+      g.strokeStyle = t2 < 0.4 ? 'rgba(70,84,42,0.45)' : t2 < 0.75 ? 'rgba(176,172,104,0.4)' : 'rgba(96,110,58,0.4)';
+      g.lineWidth = 1;
+      var a = -Math.PI / 2 + (rnd() - 0.5) * 1.2, L = 2 + rnd() * 5;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * L, y + Math.sin(a) * L); g.stroke();
     }
-    // faint tire tracks
-    g.strokeStyle = 'rgba(90,75,52,0.13)'; g.lineWidth = 9;
-    for (var t = 0; t < 5; t++) { var y = 40 + t * 100; g.beginPath(); g.moveTo(0, y); g.bezierCurveTo(170, y + 25, 340, y - 25, 512, y + 5); g.stroke(); }
-    var tex = new THREE.CanvasTexture(c);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.encoding = THREE.sRGBEncoding;
-    tex.anisotropy = MAX_ANISO;
-    TEX.gravel = tex;
-    return tex;
-  }
-  function grassTexture() {
-    if (TEX.grass) return TEX.grass;
-    var c = makeCanvas(256, 256), g = c.getContext('2d'), rnd = seeded(19);
-    g.fillStyle = '#7f915f'; g.fillRect(0, 0, 256, 256);
-    for (var i = 0; i < 5000; i++) {
-      var v = rnd();
-      g.fillStyle = v < 0.3 ? 'rgba(95,110,62,0.55)' : v < 0.6 ? 'rgba(150,160,100,0.45)' : 'rgba(140,118,80,0.35)';
-      g.fillRect(rnd() * 256, rnd() * 256, 1 + rnd() * 2, 2 + rnd() * 4);
+    // small shrubs shadows
+    for (var j = 0; j < 260; j++) {
+      var sx = rnd() * S, sy = rnd() * S, sr = 3 + rnd() * 7;
+      wrapped(g, S, S, function () {
+        g.fillStyle = 'rgba(40,48,26,0.22)'; g.beginPath(); g.ellipse(sx + 2, sy + 2, sr, sr * 0.8, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = 'rgba(84,98,50,0.55)'; g.beginPath(); g.ellipse(sx, sy, sr, sr * 0.8, 0, 0, Math.PI * 2); g.fill();
+      });
     }
-    var tex = new THREE.CanvasTexture(c);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(60, 60);
-    tex.encoding = THREE.sRGBEncoding;
-    TEX.grass = tex;
-    return tex;
+    TEX.terrain = finishTex(c, 70, 70);
+    return TEX.terrain;
   }
-  function bermTexture() {
-    if (TEX.berm) return TEX.berm;
-    var c = makeCanvas(256, 256), g = c.getContext('2d'), rnd = seeded(31);
-    g.fillStyle = '#8f7a58'; g.fillRect(0, 0, 256, 256);
-    for (var i = 0; i < 3000; i++) {
-      g.fillStyle = rnd() < 0.5 ? 'rgba(70,56,36,0.35)' : 'rgba(170,150,115,0.35)';
-      g.beginPath(); g.arc(rnd() * 256, rnd() * 256, 1 + rnd() * 3, 0, Math.PI * 2); g.fill();
+
+  function dirtTexture() { // berms, skirt, lease road base
+    if (TEX.dirt) return TEX.dirt;
+    var S = 512, rnd = seeded(31);
+    var c = makeCanvas(S, S);
+    var g = paintNoise(c, function (u, v, x, y) {
+      var n = fbm(u, v, 4, 5, 13), f = hash2(x, y, 2);
+      var k = 0.82 + n * 0.3 + (f - 0.5) * 0.1;
+      return [clamp255(150 * k), clamp255(124 * k), clamp255(88 * k)];
+    });
+    for (var i = 0; i < 1800; i++) {
+      g.fillStyle = rnd() < 0.5 ? 'rgba(80,64,42,0.35)' : 'rgba(196,178,142,0.35)';
+      g.beginPath(); g.arc(rnd() * S, rnd() * S, 0.8 + rnd() * 2.4, 0, Math.PI * 2); g.fill();
     }
-    var tex = new THREE.CanvasTexture(c);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(8, 2);
-    tex.encoding = THREE.sRGBEncoding;
-    TEX.berm = tex;
-    return tex;
+    TEX.dirt = finishTex(c, 1, 1);
+    return TEX.dirt;
   }
+
+  function roadTexture() { // lease road: compacted caliche with two wheel ruts along V (road length)
+    if (TEX.road) return TEX.road;
+    var S = 512, rnd = seeded(37);
+    var c = makeCanvas(S, S);
+    var g = paintNoise(c, function (u, v, x, y) {
+      var n = fbm(u, v, 4, 5, 17), f = hash2(x, y, 6);
+      var k = 0.84 + n * 0.26 + (f - 0.5) * 0.1;
+      // edges darker/rougher, ruts at u ~ 0.3 and 0.7
+      var edge = Math.min(u, 1 - u);
+      if (edge < 0.08) k *= 0.86 + edge;
+      var rut = Math.min(Math.abs(u - 0.31), Math.abs(u - 0.69));
+      if (rut < 0.06) k *= 0.82 + rut * 2.2;
+      if (Math.abs(u - 0.5) < 0.05) k *= 1.04;
+      return [clamp255(186 * k), clamp255(166 * k), clamp255(130 * k)];
+    });
+    for (var i = 0; i < 2600; i++) {
+      var t = rnd();
+      g.fillStyle = t < 0.4 ? 'rgba(232,222,200,0.45)' : t < 0.8 ? 'rgba(112,96,70,0.4)' : 'rgba(150,140,124,0.4)';
+      g.beginPath(); g.arc(rnd() * S, rnd() * S, 0.7 + rnd() * 2.2, 0, Math.PI * 2); g.fill();
+    }
+    TEX.road = finishTex(c, 1, 6);
+    return TEX.road;
+  }
+
   function asphaltTexture() {
     if (TEX.asphalt) return TEX.asphalt;
-    var c = makeCanvas(256, 256), g = c.getContext('2d'), rnd = seeded(43);
-    g.fillStyle = '#3f4349'; g.fillRect(0, 0, 256, 256);
-    for (var i = 0; i < 4000; i++) {
-      var v = 50 + Math.floor(rnd() * 50);
-      g.fillStyle = 'rgba(' + v + ',' + v + ',' + (v + 4) + ',0.5)';
-      g.fillRect(rnd() * 256, rnd() * 256, 1 + rnd() * 2, 1 + rnd() * 2);
+    var S = 512, rnd = seeded(43);
+    var c = makeCanvas(S, S);
+    var g = paintNoise(c, function (u, v, x, y) {
+      var n = fbm(u, v, 6, 4, 23), f = hash2(x, y, 12);
+      var k = 0.85 + n * 0.25 + (f - 0.5) * 0.22;
+      // worn wheel paths
+      var wp = Math.min(Math.abs(v - 0.27), Math.abs(v - 0.73));
+      if (wp < 0.08) k *= 1.08;
+      return [clamp255(66 * k), clamp255(68 * k), clamp255(72 * k)];
+    });
+    // cracks
+    g.strokeStyle = 'rgba(20,20,22,0.45)'; g.lineWidth = 1.2;
+    for (var i = 0; i < 14; i++) {
+      var x = rnd() * S, y = rnd() * S;
+      wrapped(g, S, S, function () {
+        g.beginPath(); g.moveTo(x, y);
+        for (var s = 0; s < 6; s++) { x += (rnd() - 0.5) * 40; y += (rnd() - 0.5) * 40; g.lineTo(x, y); }
+        g.stroke();
+      });
     }
-    var tex = new THREE.CanvasTexture(c);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(50, 1);
-    tex.encoding = THREE.sRGBEncoding;
-    TEX.asphalt = tex;
-    return tex;
+    // tar snakes
+    g.strokeStyle = 'rgba(28,28,30,0.5)'; g.lineWidth = 4;
+    for (var t = 0; t < 3; t++) { var yy = rnd() * S; g.beginPath(); g.moveTo(0, yy); g.bezierCurveTo(S * 0.3, yy + 30, S * 0.7, yy - 30, S, yy + 5); g.stroke(); }
+    TEX.asphalt = finishTex(c, 110, 1);
+    return TEX.asphalt;
   }
+
   function brushedTexture() {
     if (TEX.brushed) return TEX.brushed;
     var c = makeCanvas(256, 256), g = c.getContext('2d'), rnd = seeded(59);
     g.fillStyle = '#c3c7cc'; g.fillRect(0, 0, 256, 256);
-    for (var i = 0; i < 1400; i++) {
+    for (var i = 0; i < 1600; i++) {
       var y = rnd() * 256, v = rnd();
-      g.strokeStyle = v < 0.5 ? 'rgba(255,255,255,0.18)' : 'rgba(90,95,102,0.16)';
+      g.strokeStyle = v < 0.5 ? 'rgba(255,255,255,0.16)' : 'rgba(90,95,102,0.16)';
       g.lineWidth = 0.6 + rnd() * 1.2;
       g.beginPath(); g.moveTo(0, y); g.lineTo(256, y + (rnd() - 0.5) * 2); g.stroke();
     }
-    var tex = new THREE.CanvasTexture(c);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.encoding = THREE.sRGBEncoding;
-    TEX.brushed = tex;
-    return tex;
+    TEX.brushed = finishTex(c, 2, 2);
+    return TEX.brushed;
   }
+
+  function corrugatedTexture() { // horizontal corrugation rings of a cellar culvert
+    if (TEX.corr) return TEX.corr;
+    var c = makeCanvas(256, 128), g = c.getContext('2d');
+    for (var y = 0; y < 128; y++) {
+      var s = 0.5 + 0.5 * Math.sin(y / 128 * Math.PI * 2 * 5);
+      var v = 110 + s * 70;
+      g.fillStyle = 'rgb(' + (v | 0) + ',' + ((v + 3) | 0) + ',' + ((v + 8) | 0) + ')';
+      g.fillRect(0, y, 256, 1);
+    }
+    var rnd = seeded(3);
+    for (var i = 0; i < 300; i++) { g.fillStyle = 'rgba(120,70,30,' + rnd() * 0.25 + ')'; g.fillRect(rnd() * 256, rnd() * 128, 2 + rnd() * 6, 1 + rnd() * 3); }
+    TEX.corr = finishTex(c, 3, 1);
+    return TEX.corr;
+  }
+
+  function plywoodTexture() {
+    if (TEX.ply) return TEX.ply;
+    var S = 256, rnd = seeded(71);
+    var c = makeCanvas(S, S), g = c.getContext('2d');
+    g.fillStyle = '#b58b55'; g.fillRect(0, 0, S, S);
+    for (var i = 0; i < 90; i++) {
+      var y = rnd() * S;
+      g.strokeStyle = rnd() < 0.5 ? 'rgba(120,82,44,0.35)' : 'rgba(214,178,124,0.3)';
+      g.lineWidth = 0.8 + rnd() * 2;
+      g.beginPath(); g.moveTo(0, y); g.bezierCurveTo(S * 0.3, y + (rnd() - 0.5) * 10, S * 0.7, y + (rnd() - 0.5) * 10, S, y); g.stroke();
+    }
+    // sheet seams
+    g.strokeStyle = 'rgba(60,40,20,0.55)'; g.lineWidth = 2;
+    g.strokeRect(0, 0, S, S); g.beginPath(); g.moveTo(S / 2, 0); g.lineTo(S / 2, S); g.stroke();
+    TEX.ply = finishTex(c, 1, 1);
+    return TEX.ply;
+  }
+
+  function skyTexture() {
+    if (TEX.sky) return TEX.sky;
+    var c = makeCanvas(16, 512), g = c.getContext('2d');
+    // v=0 bottom (canvas bottom) ... sphere uv: v=1 top
+    var grad = g.createLinearGradient(0, 512, 0, 0);
+    grad.addColorStop(0.00, '#cfdbe4');
+    grad.addColorStop(0.47, '#d6e2ec');   // horizon haze
+    grad.addColorStop(0.53, '#b9d3ea');
+    grad.addColorStop(0.66, '#7fb0e0');
+    grad.addColorStop(0.82, '#4a8ad0');
+    grad.addColorStop(1.00, '#2f6fbf');
+    g.fillStyle = grad; g.fillRect(0, 0, 16, 512);
+    var t = new THREE.CanvasTexture(c);
+    t.encoding = THREE.sRGBEncoding;
+    TEX.sky = t;
+    return t;
+  }
+
+  function cloudTexture() {
+    if (TEX.cloud) return TEX.cloud;
+    var S = 256, c = makeCanvas(S, S), g = c.getContext('2d'), rnd = seeded(99);
+    for (var i = 0; i < 40; i++) {
+      var x = S / 2 + (rnd() - 0.5) * S * 0.55, y = S / 2 + (rnd() - 0.5) * S * 0.22, r = 18 + rnd() * 40;
+      var rg = g.createRadialGradient(x, y, 0, x, y, r);
+      rg.addColorStop(0, 'rgba(255,255,255,0.55)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = rg; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    var t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding;
+    TEX.cloud = t;
+    return t;
+  }
+
+  function blobTexture() {
+    if (TEX.blob) return TEX.blob;
+    var c = makeCanvas(128, 128), g = c.getContext('2d');
+    var rg = g.createRadialGradient(64, 64, 8, 64, 64, 62);
+    rg.addColorStop(0, 'rgba(0,0,0,0.55)'); rg.addColorStop(0.6, 'rgba(0,0,0,0.28)'); rg.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = rg; g.fillRect(0, 0, 128, 128);
+    TEX.blob = new THREE.CanvasTexture(c);
+    return TEX.blob;
+  }
+
+  function glowRingTexture() {
+    if (TEX.glow) return TEX.glow;
+    var c = makeCanvas(256, 256), g = c.getContext('2d');
+    var rg = g.createRadialGradient(128, 128, 60, 128, 128, 126);
+    rg.addColorStop(0, 'rgba(255,196,60,0)');
+    rg.addColorStop(0.55, 'rgba(255,200,70,0.15)');
+    rg.addColorStop(0.78, 'rgba(255,214,100,0.95)');
+    rg.addColorStop(0.86, 'rgba(255,170,30,0.6)');
+    rg.addColorStop(1, 'rgba(255,160,20,0)');
+    g.fillStyle = rg; g.fillRect(0, 0, 256, 256);
+    TEX.glow = new THREE.CanvasTexture(c);
+    return TEX.glow;
+  }
+
   // 1024x256 canvas decal/stencil
   function decalTexture(key, draw) {
     if (TEX[key]) return TEX[key];
@@ -428,29 +662,47 @@
   // 3. SHARED MATERIALS
   // =====================================================================
   function std(opts) { return new THREE.MeshStandardMaterial(opts); }
+  var dirt = dirtTexture();
   var MAT = {
-    gravel: std({ map: gravelTexture(), roughness: 1.0, metalness: 0.0 }),
-    grass: std({ map: grassTexture(), roughness: 1.0, metalness: 0.0 }),
-    berm: std({ map: bermTexture(), roughness: 1.0, metalness: 0.0 }),
-    asphalt: std({ map: asphaltTexture(), roughness: 0.95, metalness: 0.0 }),
-    roadPaint: std({ color: 0xe8e2c8, roughness: 0.8 }),
-    steel: std({ map: brushedTexture(), color: 0xb8bcc2, roughness: 0.38, metalness: 0.82 }),
-    stainless: std({ map: brushedTexture(), color: 0xd9dde1, roughness: 0.28, metalness: 0.9 }),
+    caliche: std({ map: calicheTexture(), roughness: 0.98, metalness: 0.0 }),
+    terrain: std({ map: terrainTexture(), roughness: 1.0, metalness: 0.0 }),
+    skirt: std({ map: dirt, roughness: 1.0, metalness: 0.0 }),
+    berm: std({ map: dirt, roughness: 1.0, metalness: 0.0 }),
+    road: std({ map: roadTexture(), roughness: 0.97, metalness: 0.0 }),
+    asphalt: std({ map: asphaltTexture(), roughness: 0.92, metalness: 0.0 }),
+    roadPaint: std({ color: 0xe6dfb8, roughness: 0.8 }),
+    steel: std({ map: brushedTexture(), color: 0xb8bcc2, roughness: 0.4, metalness: 0.8, envMapIntensity: 0.9 }),
+    stainless: std({ map: brushedTexture(), color: 0xdde1e5, roughness: 0.25, metalness: 0.92, envMapIntensity: 1.1 }),
     steelDark: std({ color: 0x4b5159, roughness: 0.5, metalness: 0.7 }),
+    corr: std({ map: corrugatedTexture(), color: 0xc2c6ca, roughness: 0.55, metalness: 0.75 }),
+    studs: std({ color: 0x3a3f45, roughness: 0.45, metalness: 0.85 }),
+    plywood: std({ map: plywoodTexture(), roughness: 0.9, metalness: 0.0 }),
     epdm: std({ color: 0x141414, roughness: 0.92, metalness: 0.0 }),
     concrete: std({ color: 0x9a9a94, roughness: 0.95, metalness: 0.0 }),
-    bjBlue: std({ color: 0x15499f, roughness: 0.45, metalness: 0.25 }),
-    wheelRed: std({ color: 0xc8202a, roughness: 0.45, metalness: 0.2 }),
-    wheelBlue: std({ color: 0x15499f, roughness: 0.45, metalness: 0.2 }),
-    wheelClosed: std({ color: 0xc8202a, roughness: 0.45, metalness: 0.2 }),
-    galvanized: std({ color: 0xa7adb3, roughness: 0.55, metalness: 0.7 }),
+    bjBlue: std({ color: 0x15499f, roughness: 0.38, metalness: 0.3, envMapIntensity: 0.8 }),
+    bjBlueGloss: std({ color: 0x15499f, roughness: 0.28, metalness: 0.35, envMapIntensity: 1.0 }),
+    wheelRed: std({ color: 0xc8202a, roughness: 0.4, metalness: 0.25 }),
+    wheelBlue: std({ color: 0x1b56b8, roughness: 0.4, metalness: 0.25 }),
+    galvanized: std({ color: 0xa7adb3, roughness: 0.5, metalness: 0.75 }),
     wood: std({ color: 0x6b4f33, roughness: 0.9 }),
-    yellow: std({ color: 0xf2c200, roughness: 0.6 }),
+    yellow: std({ color: 0xf2c200, roughness: 0.55 }),
+    orange: std({ color: 0xf97316, roughness: 0.6 }),
     black: std({ color: 0x1a1a1a, roughness: 0.7 }),
-    white: std({ color: 0xf1f1ee, roughness: 0.7 }),
-    selectRing: new THREE.MeshBasicMaterial({ color: 0xffc53d, transparent: true, opacity: 0.9, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    ghost: std({ color: 0x15499f, roughness: 0.6, transparent: true, opacity: 0.45 })
+    white: std({ color: 0xf1f1ee, roughness: 0.6 }),
+    tankWhite: std({ color: 0xd9d6cc, roughness: 0.6, metalness: 0.2 }),
+    rust: std({ color: 0x7a4a2c, roughness: 0.85, metalness: 0.2 }),
+    pumpjack: std({ color: 0x8a2b22, roughness: 0.6, metalness: 0.3 }),
+    glassDark: std({ color: 0x1e293b, roughness: 0.15, metalness: 0.6 }),
+    lamp: std({ color: 0xe5e7eb, emissive: 0x222222, roughness: 0.3, metalness: 0.2 }),
+    bushA: std({ color: 0x5d6e3a, roughness: 1.0, flatShading: true }),
+    bushB: std({ color: 0x6f7a42, roughness: 1.0, flatShading: true }),
+    bushC: std({ color: 0x7d7a4a, roughness: 1.0, flatShading: true }),
+    grassClump: std({ color: 0x9a9558, roughness: 1.0 }),
+    plastic: std({ color: 0x2563eb, roughness: 0.5 }),
+    portaGrey: std({ color: 0x9ca3af, roughness: 0.6 }),
+    selectRing: new THREE.MeshBasicMaterial({ map: glowRingTexture(), color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false,
+      blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+    blob: new THREE.MeshBasicMaterial({ map: blobTexture(), transparent: true, depthWrite: false, opacity: 0.8 })
   };
   function decalMaterial(tex, transparent) {
     return new THREE.MeshStandardMaterial({
@@ -460,33 +712,224 @@
   }
 
   // =====================================================================
-  // 4. LIGHTS + ENVIRONMENT
+  // 4. LIGHTS + ENVIRONMENT + SKY
   // =====================================================================
   (function buildEnv() {
     var c = makeCanvas(256, 128), g = c.getContext('2d');
     var grad = g.createLinearGradient(0, 0, 0, 128);
-    grad.addColorStop(0, '#dbeafe'); grad.addColorStop(0.5, '#b8c7d6'); grad.addColorStop(0.52, '#8b8a78'); grad.addColorStop(1, '#5d5a48');
+    grad.addColorStop(0, '#5b93d6'); grad.addColorStop(0.42, '#cfe2f3'); grad.addColorStop(0.5, '#e6e2d4');
+    grad.addColorStop(0.56, '#a39878'); grad.addColorStop(1, '#6b6248');
     g.fillStyle = grad; g.fillRect(0, 0, 256, 128);
+    g.fillStyle = 'rgba(255,255,255,0.8)'; g.fillRect(30, 18, 50, 14); g.fillRect(160, 26, 60, 12);
     var t = new THREE.CanvasTexture(c);
     t.mapping = THREE.EquirectangularReflectionMapping;
+    t.encoding = THREE.sRGBEncoding;
     scene.environment = t;
   })();
-  scene.add(new THREE.HemisphereLight(0xdfeeff, 0x6b6248, 0.75));
-  var sun = new THREE.DirectionalLight(0xfff4e0, 1.05);
-  sun.position.set(-60, 110, 70);
+
+  scene.add(new THREE.HemisphereLight(0xd6e8ff, 0x8a7a58, 0.62));
+  var SUN_DIR = new THREE.Vector3(-0.55, 0.95, 0.42).normalize();
+  var sun = new THREE.DirectionalLight(0xfff1d6, 1.25);
+  sun.castShadow = SHADOWS;
+  var SHADOW_SIZE = lowPower ? 1024 : 2048;
+  sun.shadow.mapSize.set(SHADOW_SIZE, SHADOW_SIZE);
+  sun.shadow.bias = -0.00035;
+  sun.shadow.normalBias = 0.035;
+  sun.shadow.camera.near = 10;
+  sun.shadow.camera.far = 900;
   scene.add(sun);
-  var fill = new THREE.DirectionalLight(0xcfe0ff, 0.3);
+  scene.add(sun.target);
+  var fill = new THREE.DirectionalLight(0xcfe0ff, 0.22);
   fill.position.set(70, 40, -60);
   scene.add(fill);
 
+  // sky dome
+  (function () {
+    var sky = new THREE.Mesh(new THREE.SphereGeometry(3200, 32, 16),
+      new THREE.MeshBasicMaterial({ map: skyTexture(), side: THREE.BackSide, fog: false, depthWrite: false }));
+    sky.name = 'sky';
+    sky.renderOrder = -10;
+    scene.add(sky);
+    // a few soft clouds
+    var rnd = seeded(5);
+    var cm = new THREE.MeshBasicMaterial({ map: cloudTexture(), transparent: true, depthWrite: false, fog: false, opacity: 0.9 });
+    for (var i = 0; i < 14; i++) {
+      var a = rnd() * Math.PI * 2, el = 0.12 + rnd() * 0.35, R = 2800;
+      var p = new THREE.Mesh(new THREE.PlaneGeometry(500 + rnd() * 700, 160 + rnd() * 160), cm);
+      p.position.set(Math.cos(a) * Math.cos(el) * R, Math.sin(el) * R, Math.sin(a) * Math.cos(el) * R);
+      p.lookAt(0, p.position.y * 0.3, 0);
+      p.renderOrder = -9;
+      scene.add(p);
+    }
+  })();
+
+  // distant snow-capped mountain ranges (Rocky Mountain / northern basin theme), layered for depth
+  (function () {
+    var HAZE = new THREE.Color(SKY_HORIZON);
+    function range(o) {
+      var NA = o.segments, NR = o.rows;
+      var pos = [], col = [], idx = [];
+      var rnd = seeded(o.seed);
+      var ph = []; for (var k = 0; k < 8; k++) ph.push(rnd() * Math.PI * 2);
+      function profile(a) {
+        // ridged multifractal-ish: sharp peaks
+        var s = 0, amp = 1, f = 1, norm = 0;
+        for (var k = 0; k < 5; k++) {
+          var v = Math.sin(a * (3 + k * 2) * f / f + ph[k] + k * 1.7) ;
+          v = 1 - Math.abs(v);
+          v = v * v;
+          s += v * amp; norm += amp; amp *= 0.55;
+        }
+        var base = 0.55 + 0.45 * Math.sin(a * 2 + ph[6]) * Math.sin(a * 5 + ph[7]);
+        return Math.max(0.08, (s / norm) * (0.6 + 0.4 * base));
+      }
+      var peakCache = [];
+      for (var i = 0; i <= NA; i++) peakCache.push(profile(i / NA * Math.PI * 2));
+      var cRock = new THREE.Color(o.rock), cRockDark = new THREE.Color(o.rockDark), cSnow = new THREE.Color(o.snow),
+          cForest = new THREE.Color(o.forest), cTmp = new THREE.Color();
+      for (var j = 0; j <= NR; j++) {
+        var t = j / NR; // 0 = outer foot, 1 = inner foot (facing lease)
+        for (var i2 = 0; i2 <= NA; i2++) {
+          var a = i2 / NA * Math.PI * 2;
+          var pk = peakCache[i2];
+          var ridgeShape = Math.sin(Math.PI * t);
+          // secondary ridges across the range depth
+          var jag = 0.85 + 0.15 * Math.sin(a * 37 + t * 9 + ph[3]) * Math.sin(a * 17 - t * 5 + ph[4]);
+          var hgt = o.baseH + o.amp * pk * Math.pow(ridgeShape, 0.8) * jag;
+          if (j === 0 || j === NR) hgt = -12;
+          var r = o.rOuter - (o.rOuter - o.rInner) * t;
+          pos.push(Math.cos(a) * r, hgt, Math.sin(a) * r);
+          // colour by height
+          var peakH = o.baseH + o.amp * pk;
+          var rel = hgt / Math.max(1, peakH);
+          var snowLine = o.snowLine * (0.9 + 0.2 * Math.sin(a * 11 + ph[2]));
+          if (hgt < o.forestTop) {
+            cTmp.copy(cForest).lerp(cRockDark, Math.max(0, hgt / o.forestTop) * 0.7);
+          } else {
+            cTmp.copy(cRockDark).lerp(cRock, Math.min(1, (hgt - o.forestTop) / Math.max(1, peakH - o.forestTop)));
+          }
+          if (hgt > snowLine) {
+            var sn = Math.min(1, (hgt - snowLine) / (o.amp * 0.12));
+            // snow sticks to upper slopes; gullies keep rock (use jag)
+            sn *= 0.75 + 0.25 * jag;
+            cTmp.lerp(cSnow, sn);
+          }
+          // atmospheric haze with distance
+          cTmp.lerp(HAZE, o.haze);
+          col.push(cTmp.r, cTmp.g, cTmp.b);
+        }
+      }
+      var W = NA + 1;
+      for (var jj = 0; jj < NR; jj++) for (var ii = 0; ii < NA; ii++) {
+        var a0 = jj * W + ii, b0 = a0 + 1, c0 = a0 + W, d0 = c0 + 1;
+        idx.push(a0, c0, b0, b0, c0, d0);
+      }
+      var g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      var m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: false }));
+      m.renderOrder = -8;
+      scene.add(m);
+    }
+    // far high range: tall, snowy, hazy
+    range({ segments: 360, rows: 14, rOuter: 3100, rInner: 2300, baseH: 60, amp: 640, seed: 4, snowLine: 330,
+      rock: 0x7f899e, rockDark: 0x4f5a70, snow: 0xf4f7fb, forest: 0x4d6258, forestTop: 150, haze: 0.22 });
+    // middle range
+    range({ segments: 320, rows: 12, rOuter: 2350, rInner: 1650, baseH: 30, amp: 400, seed: 9, snowLine: 230,
+      rock: 0x7d8799, rockDark: 0x56606f, snow: 0xeef2f7, forest: 0x3f5844, forestTop: 120, haze: 0.11 });
+    // near foothills, mostly forested
+    range({ segments: 280, rows: 10, rOuter: 1700, rInner: 1150, baseH: 10, amp: 150, seed: 15, snowLine: 130,
+      rock: 0x6f7884, rockDark: 0x505a52, snow: 0xe6ecf2, forest: 0x3a5436, forestTop: 70, haze: 0.08 });
+  })();
+
   // =====================================================================
-  // 5. ENTITY REGISTRY  (modular "add unit" pattern for later phases)
+  // 5. GEOMETRY HELPERS (manual merge; BufferGeometryUtils is not in three.min.js)
+  // =====================================================================
+  var GEO = {};
+  function sharedGeo(key, make) { if (!GEO[key]) { GEO[key] = make(); GEO[key].userData.shared = true; } return GEO[key]; }
+  function cyl(rTop, rBot, h, seg) { return new THREE.CylinderGeometry(rTop, rBot, h, seg || 20); }
+
+  var _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _v = new THREE.Vector3(), _s = new THREE.Vector3();
+  function xform(p, r, s) {
+    p = p || [0, 0, 0]; r = r || [0, 0, 0];
+    _e.set(r[0], r[1], r[2]); _q.setFromEuler(_e);
+    if (typeof s === 'number') _s.set(s, s, s); else if (s) _s.set(s[0], s[1], s[2]); else _s.set(1, 1, 1);
+    return new THREE.Matrix4().compose(_v.set(p[0], p[1], p[2]), _q, _s);
+  }
+  // parts: [{geo, m (Matrix4)}] -> one non-indexed BufferGeometry
+  function mergeParts(parts) {
+    var pos = [], nor = [], uv = [];
+    var nm = new THREE.Matrix3();
+    for (var i = 0; i < parts.length; i++) {
+      var g = parts[i].geo.index ? parts[i].geo.toNonIndexed() : parts[i].geo.clone();
+      var m = parts[i].m || _m4.identity();
+      g.applyMatrix4(m);
+      var p = g.getAttribute('position'), n = g.getAttribute('normal'), u = g.getAttribute('uv');
+      for (var k = 0; k < p.count; k++) {
+        pos.push(p.getX(k), p.getY(k), p.getZ(k));
+        if (n) nor.push(n.getX(k), n.getY(k), n.getZ(k));
+        if (u) uv.push(u.getX(k), u.getY(k)); else uv.push(0, 0);
+      }
+      g.dispose();
+    }
+    var out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    if (nor.length) out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); else out.computeVertexNormals();
+    out.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    out.computeBoundingSphere();
+    return out;
+  }
+  // Collects parts per material key, then builds merged meshes.
+  function PartBag() { this.bags = {}; }
+  PartBag.prototype.add = function (matKey, geo, p, r, s) {
+    (this.bags[matKey] = this.bags[matKey] || []).push({ geo: geo, m: xform(p, r, s) });
+    return this;
+  };
+  PartBag.prototype.addM = function (matKey, geo, m) {
+    (this.bags[matKey] = this.bags[matKey] || []).push({ geo: geo, m: m });
+    return this;
+  };
+  PartBag.prototype.build = function (cast, receive) {
+    var grp = new THREE.Group();
+    for (var key in this.bags) {
+      var mesh = new THREE.Mesh(mergeParts(this.bags[key]), MAT[key]);
+      mesh.castShadow = cast !== false && SHADOWS;
+      mesh.receiveShadow = receive !== false && SHADOWS;
+      grp.add(mesh);
+    }
+    return grp;
+  };
+
+  // ring of bolts/studs around a flange. axis: 'y' or 'x'
+  function flangeStuds(bag, matKey, center, radius, count, axis, len) {
+    var geo = sharedGeo('stud', function () { return new THREE.CylinderGeometry(0.022, 0.022, 1, 6); });
+    var nut = sharedGeo('nut', function () { return new THREE.CylinderGeometry(0.034, 0.034, 0.035, 6); });
+    for (var i = 0; i < count; i++) {
+      var a = i / count * Math.PI * 2 + Math.PI / count;
+      var c = Math.cos(a) * radius, s = Math.sin(a) * radius;
+      if (axis === 'x') {
+        bag.add(matKey, geo, [center[0], center[1] + c, center[2] + s], [0, 0, Math.PI / 2], [1, len || 0.2, 1]);
+        bag.add(matKey, nut, [center[0] + (len || 0.2) / 2 + 0.012, center[1] + c, center[2] + s], [0, 0, Math.PI / 2]);
+        bag.add(matKey, nut, [center[0] - (len || 0.2) / 2 - 0.012, center[1] + c, center[2] + s], [0, 0, Math.PI / 2]);
+      } else {
+        bag.add(matKey, geo, [center[0] + c, center[1], center[2] + s], null, [1, len || 0.2, 1]);
+        bag.add(matKey, nut, [center[0] + c, center[1] + (len || 0.2) / 2 + 0.012, center[2] + s]);
+        bag.add(matKey, nut, [center[0] + c, center[1] - (len || 0.2) / 2 - 0.012, center[2] + s]);
+      }
+    }
+  }
+
+  // =====================================================================
+  // 6. ENTITY REGISTRY  (modular "add unit" pattern for later phases)
   // =====================================================================
   // Each entity type registers a definition:
   //   { label, category, movable, build(entity) -> THREE.Object3D,
-  //     footprint: {length, width}, serialize(entity)->extra, deserialize(entity, data), defaults }
+  //     footprint: {length, width}, defaultState, afterAdd }
   // Entity record (plain data, serializable):
-  //   { id, type, name, position:[x,y,z], rotationY (deg), scale, state:{}, meta:{}, obj: Object3D }
+  //   { id, type, name, position:[x,y,z], rotationY (deg), state:{}, meta:{}, obj: Object3D }
+  // Later phases register e.g. 'pump_trailer', 'blender', 'data_van', 'sand_box', 'frac_tank', 'iron' here.
   var Registry = {
     types: {},
     entities: {},
@@ -552,252 +995,698 @@
   function disposeObject(root) {
     root.traverse(function (o) {
       if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
-      // materials are shared; label sprites own their material+texture
-      if (o.isSprite && o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); }
+      if (o.userData && o.userData.ownMaterial && o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); }
     });
   }
 
-  // Shared geometries for wellheads (created once, reused by every well)
-  var GEO = {};
-  function sharedGeo(key, make) { if (!GEO[key]) { GEO[key] = make(); GEO[key].userData.shared = true; } return GEO[key]; }
-
-  function mesh(geo, mat, x, y, z) { var m = new THREE.Mesh(geo, mat); m.position.set(x || 0, y || 0, z || 0); return m; }
-  function cyl(rTop, rBot, h, seg) { return new THREE.CylinderGeometry(rTop, rBot, h, seg || 20); }
-
   // =====================================================================
-  // 6. STATIC LEASE (basic setup): terrain, pad, berm, roads, cattle guard,
-  //    gate, fence, lease sign, containment berm
+  // 7. STATIC LEASE: terrain, pad + dirt skirt, berm, roads, culvert,
+  //    cattle guard, BJ gate, fence, sign, containment, scenery
   // =====================================================================
   var staticRoot = new THREE.Group(); staticRoot.name = 'lease_static'; scene.add(staticRoot);
   var staticObjects = []; // for export
+  var staticBag = new PartBag(); // merged at the end of static construction
 
-  function box(w, h, d, mat, x, y, z) { var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); staticRoot.add(m); return m; }
+  function addStatic(m, cast) {
+    m.receiveShadow = SHADOWS; m.castShadow = !!cast && SHADOWS;
+    staticRoot.add(m); return m;
+  }
 
-  // terrain (surrounding grass/dirt), slightly below grade
+  // terrain with vertex-colour macro variation (large patches of green / dry / dirt)
   (function () {
-    var g = new THREE.PlaneGeometry(1400, 1400);
-    var m = new THREE.Mesh(g, MAT.grass); m.rotation.x = -Math.PI / 2; m.position.y = -0.06; staticRoot.add(m);
+    var size = 5000, seg = 60;
+    var g = new THREE.PlaneGeometry(size, size, seg, seg);
+    g.rotateX(-Math.PI / 2);
+    var p = g.getAttribute('position'), col = [];
+    for (var i = 0; i < p.count; i++) {
+      var x = p.getX(i), z = p.getZ(i);
+      var n = fbm(x / size + 0.5, z / size + 0.5, 6, 4, 77);
+      var k = 0.82 + n * 0.36;
+      col.push(k * (0.95 + n * 0.1), k, k * (0.92 + (1 - n) * 0.08));
+    }
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    var mat = MAT.terrain.clone(); mat.vertexColors = true;
+    // push terrain back in the depth buffer: from the high overhead camera the pad (7 cm above)
+    // is within depth precision, which caused z-fighting stripes on the pad
+    mat.polygonOffset = true; mat.polygonOffsetFactor = 2; mat.polygonOffsetUnits = 4;
+    var m = new THREE.Mesh(g, mat); m.position.y = -0.07; addStatic(m);
   })();
 
-  // pad: top surface exactly at Y = 0.000
+  // pad top surface exactly at Y = 0.000 (plane), with a dirt skirt sloping out to terrain
   (function () {
+    var pg = new THREE.PlaneGeometry(LEASE.pad.width, LEASE.pad.depth, 48, 36);
+    pg.rotateX(-Math.PI / 2);
+    (function () {
+      var p = pg.getAttribute('position'), uv = pg.getAttribute('uv'), col = [];
+      for (var i = 0; i < p.count; i++) {
+        var x = p.getX(i), z = p.getZ(i);
+        uv.setXY(i, x / 40, z / 40);
+        var n = fbm(x / 240 + 0.5, z / 180 + 0.5, 3, 4, 91);
+        var n2 = fbm(x / 240 + 0.2, z / 180 + 0.7, 7, 3, 57);
+        var k = 0.9 + n * 0.16 + (n2 - 0.5) * 0.06;
+        col.push(k, k * (0.995 + (n - 0.5) * 0.03), k * (0.98 + (n2 - 0.5) * 0.05));
+      }
+      pg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    })();
+    MAT.caliche.vertexColors = false;
+    var pad = new THREE.Mesh(pg, MAT.caliche); pad.name = 'lease_pad'; addStatic(pad);
+    buildPadTracks();
+    // thin edge faces of the pad fill
     var t = LEASE.pad.thickness;
-    var geo = new THREE.BoxGeometry(LEASE.pad.width, t, LEASE.pad.depth);
-    var side = MAT.berm;
-    var m = new THREE.Mesh(geo, [side, side, MAT.gravel, side, side, side]);
-    m.position.set(0, -t / 2, 0);
-    m.name = 'lease_pad';
-    staticRoot.add(m);
-    staticObjects.push({ id: 'pad', type: 'lease_pad', name: 'Lease Pad', position: [0, 0, 0], rotationY: 0,
-      dimensions: { width: LEASE.pad.width, depth: LEASE.pad.depth, thickness: t, surfaceY: 0 }, colors: { top: COLORS.caliche } });
+    [[0, -PAD_HZ, LEASE.pad.width, 0.01], [0, PAD_HZ, LEASE.pad.width, 0.01]].forEach(function () {});
+    var skirtW = LEASE.skirt.width, y0 = 0.0, y1 = -0.07;
+    var xi = PAD_HX, zi = PAD_HZ, xo = PAD_HX + skirtW, zo = PAD_HZ + skirtW;
+    var pos = [], uv = [];
+    function quad(a, b, c, d) {
+      [a, b, c, a, c, d].forEach(function (v) { pos.push(v[0], v[1], v[2]); uv.push(v[0] / 6, v[2] / 6); });
+    }
+    // north, south, west, east skirts + corners handled by overlapping quads
+    quad([-xo, y1, -zo], [xo, y1, -zo], [xi, y0, -zi], [-xi, y0, -zi]);
+    quad([-xi, y0, zi], [xi, y0, zi], [xo, y1, zo], [-xo, y1, zo]);
+    quad([-xo, y1, -zo], [-xi, y0, -zi], [-xi, y0, zi], [-xo, y1, zo]);
+    quad([xi, y0, -zi], [xo, y1, -zo], [xo, y1, zo], [xi, y0, zi]);
+    var sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    sg.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    sg.computeVertexNormals();
+    var sm = new THREE.Mesh(sg, new THREE.MeshStandardMaterial({ map: dirt, roughness: 1, side: THREE.DoubleSide }));
+    addStatic(sm);
+    staticObjects.push({ id: 'pad', type: 'lease_pad', name: 'Lease Pad (14-well)', position: [0, 0, 0], rotationY: 0,
+      dimensions: { width: LEASE.pad.width, depth: LEASE.pad.depth, thickness: t, surfaceY: 0,
+        widthFt: Math.round(LEASE.pad.width * 3.28084), depthFt: Math.round(LEASE.pad.depth * 3.28084),
+        acres: Math.round(LEASE.pad.width * LEASE.pad.depth / 4046.856 * 100) / 100 },
+      colors: { top: COLORS.caliche } });
   })();
 
-  // 10 m snap grid overlay on the pad (visual helper)
+  // wheel tracks baked onto the pad as a transparent overlay (single texture, no tiling seams)
+  function trackTexture() {
+    if (TEX.tracks) return TEX.tracks;
+    var W = 2048, H = 1536, c = makeCanvas(W, H), g = c.getContext('2d'), rnd = seeded(123);
+    var sx = W / LEASE.pad.width, sz = H / LEASE.pad.depth;
+    function P(x, z) { return [(x + PAD_HX) * sx, (z + PAD_HZ) * sz]; }
+    function track(pts, width, alpha) {
+      for (var pass = 0; pass < 2; pass++) {
+        var off = (pass === 0 ? -1 : 1) * 0.95;
+        g.strokeStyle = 'rgba(96,78,52,' + alpha + ')';
+        g.lineWidth = width * sx; g.lineCap = 'round'; g.lineJoin = 'round';
+        g.beginPath();
+        for (var i = 0; i < pts.length; i++) {
+          var p0 = pts[Math.max(0, i - 1)], p1 = pts[Math.min(pts.length - 1, i + 1)];
+          var dx = p1[0] - p0[0], dz = p1[1] - p0[1], L = Math.hypot(dx, dz) || 1;
+          var x = pts[i][0] - dz / L * off, z = pts[i][1] + dx / L * off;
+          var q = P(x, z);
+          if (i === 0) g.moveTo(q[0], q[1]); else g.lineTo(q[0], q[1]);
+        }
+        g.stroke();
+      }
+    }
+    function curve(a, b, bend, n) {
+      var out = [];
+      var mx = (a[0] + b[0]) / 2 - (b[1] - a[1]) * bend, mz = (a[1] + b[1]) / 2 + (b[0] - a[0]) * bend;
+      for (var i = 0; i <= n; i++) { var t = i / n; out.push([(1 - t) * (1 - t) * a[0] + 2 * (1 - t) * t * mx + t * t * b[0], (1 - t) * (1 - t) * a[1] + 2 * (1 - t) * t * mz + t * t * b[1]]); }
+      return out;
+    }
+    track(curve([0, 90], [-70, 45], 0.15, 30), 0.42, 0.16);
+    track(curve([0, 90], [75, 50], -0.12, 30), 0.42, 0.16);
+    track(curve([-70, 45], [-95, -40], -0.2, 30), 0.4, 0.12);
+    track(curve([75, 50], [100, -30], 0.2, 30), 0.4, 0.12);
+    track(curve([-95, -40], [-60, -60], 0.1, 20), 0.4, 0.11);
+    track(curve([100, -30], [60, -62], -0.1, 20), 0.4, 0.11);
+    track(curve([-60, -60], [60, -62], 0.04, 30), 0.4, 0.11);
+    track(curve([-70, 45], [75, 50], -0.08, 30), 0.4, 0.12);
+    track(curve([0, 90], [10, 5], 0.1, 24), 0.42, 0.14);
+    for (var k = 0; k < 5; k++) {
+      var a = [(rnd() - 0.5) * 200, (rnd() - 0.5) * 150], b = [(rnd() - 0.5) * 200, (rnd() - 0.5) * 150];
+      track(curve(a, b, (rnd() - 0.5) * 0.4, 24), 0.36, 0.06);
+    }
+    var t = new THREE.CanvasTexture(c);
+    t.encoding = THREE.sRGBEncoding; t.anisotropy = MAX_ANISO;
+    TEX.tracks = t;
+    return t;
+  }
+  function buildPadTracks() {
+    var g = new THREE.PlaneGeometry(LEASE.pad.width, LEASE.pad.depth);
+    g.rotateX(-Math.PI / 2);
+    var m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: trackTexture(), transparent: true, roughness: 1, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+    m.position.y = 0.004; m.receiveShadow = SHADOWS;
+    m.name = 'pad_tracks';
+    staticRoot.add(m);
+  }
+
+  // snap grid overlay on the pad (visual helper)
   var gridHelper = (function () {
-    var pts = [];
-    for (var x = -PAD_HX; x <= PAD_HX + 0.01; x += LEASE.wellSpacing) { pts.push(x, 0.012, -PAD_HZ, x, 0.012, PAD_HZ); }
-    for (var z = -PAD_HZ; z <= PAD_HZ + 0.01; z += LEASE.wellSpacing) { pts.push(-PAD_HX, 0.012, z, PAD_HX, 0.012, z); }
+    var pts = [], sp = LEASE.wellSpacing;
+    for (var x = 0; x <= PAD_HX + 0.01; x += sp) { pts.push(x, 0.012, -PAD_HZ, x, 0.012, PAD_HZ); if (x > 0) pts.push(-x, 0.012, -PAD_HZ, -x, 0.012, PAD_HZ); }
+    for (var z = 0; z <= PAD_HZ + 0.01; z += sp) { pts.push(-PAD_HX, 0.012, z, PAD_HX, 0.012, z); if (z > 0) pts.push(-PAD_HX, 0.012, -z, PAD_HX, 0.012, -z); }
     var g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    var l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22, depthWrite: false }));
+    var l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.07, depthWrite: false }));
     l.name = 'snap_grid';
     scene.add(l);
     return l;
   })();
 
-  // perimeter berm (with opening for lease road on south side)
-  (function () {
-    var bw = LEASE.berm.width, bh = LEASE.berm.height;
-    var outerX = PAD_HX + bw, outerZ = PAD_HZ + bw;
-    var mat = MAT.berm;
-    function bermSeg(x0, z0, x1, z1) {
-      // trapezoidal berm via scaled box: build as 4-sided prism using Extrude? simpler: box for base + narrower top box
-      var w = x1 - x0, d = z1 - z0;
-      var base = box(w, bh * 0.55, d, mat, (x0 + x1) / 2, bh * 0.275 - 0.05, (z0 + z1) / 2);
-      var top = new THREE.Mesh(new THREE.BoxGeometry(w > d ? w : w * 0.55, bh * 0.45, w > d ? d * 0.55 : d), mat);
-      top.position.set((x0 + x1) / 2, bh * 0.55 + bh * 0.225 - 0.05, (z0 + z1) / 2);
-      staticRoot.add(top);
-      return base;
+  // trapezoidal berm prism along an axis-aligned segment
+  function bermPrism(x0, z0, x1, z1) {
+    var h = LEASE.berm.height, yb = -0.07;
+    var alongX = (x1 - x0) >= (z1 - z0);
+    var pos = [];
+    // cross-section: base width = full, top width = 45%
+    function profile(a0, a1) { var c = (a0 + a1) / 2, half = (a1 - a0) / 2; return [a0, c - half * 0.45, c + half * 0.45, a1]; }
+    var faces = [];
+    if (alongX) {
+      var pz = profile(z0, z1);
+      var cs = [[pz[0], yb], [pz[1], yb + h], [pz[2], yb + h], [pz[3], yb]];
+      for (var i = 0; i < 3; i++) faces.push([[x0, cs[i][1], cs[i][0]], [x1, cs[i][1], cs[i][0]], [x1, cs[i + 1][1], cs[i + 1][0]], [x0, cs[i + 1][1], cs[i + 1][0]]]);
+      // end caps
+      faces.push([[x0, cs[0][1], cs[0][0]], [x0, cs[3][1], cs[3][0]], [x0, cs[2][1], cs[2][0]], [x0, cs[1][1], cs[1][0]]]);
+      faces.push([[x1, cs[0][1], cs[0][0]], [x1, cs[1][1], cs[1][0]], [x1, cs[2][1], cs[2][0]], [x1, cs[3][1], cs[3][0]]]);
+    } else {
+      var px = profile(x0, x1);
+      var cs2 = [[px[0], yb], [px[1], yb + h], [px[2], yb + h], [px[3], yb]];
+      for (var j = 0; j < 3; j++) faces.push([[cs2[j][0], cs2[j][1], z0], [cs2[j][0], cs2[j][1], z1], [cs2[j + 1][0], cs2[j + 1][1], z1], [cs2[j + 1][0], cs2[j + 1][1], z0]]);
+      faces.push([[cs2[0][0], cs2[0][1], z0], [cs2[3][0], cs2[3][1], z0], [cs2[2][0], cs2[2][1], z0], [cs2[1][0], cs2[1][1], z0]]);
+      faces.push([[cs2[0][0], cs2[0][1], z1], [cs2[1][0], cs2[1][1], z1], [cs2[2][0], cs2[2][1], z1], [cs2[3][0], cs2[3][1], z1]]);
     }
-    bermSeg(-outerX, -outerZ, outerX, -PAD_HZ);           // north
-    var gap = LEASE.leaseRoad.width / 2 + 0.5;             // opening where the lease road crosses the south berm
-    bermSeg(-outerX, PAD_HZ, -gap, outerZ);
-    bermSeg(gap, PAD_HZ, outerX, outerZ);
-    bermSeg(-outerX, -PAD_HZ, -PAD_HX, PAD_HZ);           // west
-    bermSeg(PAD_HX, -PAD_HZ, outerX, PAD_HZ);             // east
+    faces.forEach(function (f) {
+      [f[0], f[1], f[2], f[0], f[2], f[3]].forEach(function (v) { pos.push(v[0], v[1], v[2]); });
+    });
+    var g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    var uv = []; for (var k = 0; k < pos.length / 3; k++) uv.push(pos[k * 3] / 5 + pos[k * 3 + 2] / 9, pos[k * 3 + 1] / 2 + pos[k * 3 + 2] / 7 + pos[k * 3] / 11);
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.computeVertexNormals();
+    var m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: dirt, roughness: 1, flatShading: true, side: THREE.DoubleSide }));
+    addStatic(m, true);
+  }
+  (function () {
+    var ox = PAD_HX + BERM_OUT, oz = PAD_HZ + BERM_OUT, ix = PAD_HX + BERM_IN, iz = PAD_HZ + BERM_IN;
+    var gap = LEASE.leaseRoad.width / 2 + 1.0;
+    bermPrism(-ox, -oz, ox, -iz);          // north
+    bermPrism(-ox, iz, -gap, oz);          // south-west
+    bermPrism(gap, iz, ox, oz);            // south-east
+    bermPrism(-ox, -iz, -ix, iz);          // west
+    bermPrism(ix, -iz, ox, iz);            // east
     staticObjects.push({ id: 'berm', type: 'perimeter_berm', name: 'Perimeter Berm', position: [0, 0, 0], rotationY: 0,
-      dimensions: { width: bw, height: bh, outerWidth: outerX * 2, outerDepth: outerZ * 2 }, colors: { body: COLORS.berm } });
+      dimensions: { width: LEASE.berm.width, height: LEASE.berm.height, outerWidth: ox * 2, outerDepth: oz * 2 }, colors: { body: COLORS.berm } });
   })();
 
-  // lease road from entrance to county road (crosses the south berm)
+  // lease road from pad edge to county road
   (function () {
-    var w = LEASE.leaseRoad.width, z0 = LEASE.leaseRoad.zStart, z1 = LEASE.leaseRoad.zEnd;
-    var geo = new THREE.BoxGeometry(w, 0.26, z1 - z0);
-    var m = new THREE.Mesh(geo, [MAT.berm, MAT.berm, MAT.gravel, MAT.berm, MAT.berm, MAT.berm]);
-    m.position.set(0, -0.13 - 0.02, (z0 + z1) / 2); // top at -0.02, just under grade so it meets the pad cleanly
-    staticRoot.add(m);
-    // ramp up onto pad: sloped strip across the berm
-    staticObjects.push({ id: 'lease_road', type: 'lease_road', name: 'Lease Road', position: [0, -0.02, (z0 + z1) / 2], rotationY: 0,
+    var w = LEASE.leaseRoad.width, z0 = LEASE.leaseRoad.zStart, z1 = LEASE.leaseRoad.zEnd + LEASE.countyRoad.width / 2;
+    var g = new THREE.PlaneGeometry(w, z1 - z0);
+    g.rotateX(-Math.PI / 2);
+    var m = new THREE.Mesh(g, MAT.road); m.position.set(0, -0.025, (z0 + z1) / 2); addStatic(m);
+    // road shoulders
+    [-1, 1].forEach(function (s) {
+      var sg = new THREE.PlaneGeometry(2.2, z1 - z0); sg.rotateX(-Math.PI / 2);
+      var sh = new THREE.Mesh(sg, MAT.skirt); sh.position.set(s * (w / 2 + 1.1), -0.045, (z0 + z1) / 2); addStatic(sh);
+    });
+    staticObjects.push({ id: 'lease_road', type: 'lease_road', name: 'Lease Road', position: [0, -0.025, (z0 + z1) / 2], rotationY: 0,
       dimensions: { width: w, length: z1 - z0 }, colors: { top: COLORS.caliche } });
   })();
 
-  // county road (east-west) along the south
+  // county road
   (function () {
     var cr = LEASE.countyRoad;
-    var m = box(cr.length, 0.08, cr.width, MAT.asphalt, 0, -0.06, cr.zCenter);
-    // dashed center line
-    for (var x = -cr.length / 2 + 3; x < cr.length / 2; x += 9) {
-      var d = new THREE.Mesh(new THREE.PlaneGeometry(4, 0.15), MAT.roadPaint);
-      d.rotation.x = -Math.PI / 2; d.position.set(x, -0.015, cr.zCenter); staticRoot.add(d);
+    var g = new THREE.PlaneGeometry(cr.length, cr.width); g.rotateX(-Math.PI / 2);
+    var m = new THREE.Mesh(g, MAT.asphalt); m.position.set(0, -0.03, cr.zCenter); addStatic(m);
+    [-1, 1].forEach(function (s) { // gravel shoulders
+      var sg = new THREE.PlaneGeometry(cr.length, 2.5); sg.rotateX(-Math.PI / 2);
+      var sh = new THREE.Mesh(sg, MAT.skirt); sh.position.set(0, -0.05, cr.zCenter + s * (cr.width / 2 + 1.25)); addStatic(sh);
+    });
+    var dashGeo = new THREE.PlaneGeometry(3.5, 0.15);
+    for (var x = -cr.length / 2 + 3; x < cr.length / 2; x += 10) {
+      if (Math.abs(x) < LEASE.leaseRoad.width / 2 + 2) continue;
+      var d = new THREE.Mesh(dashGeo, MAT.roadPaint);
+      d.rotation.x = -Math.PI / 2; d.position.set(x, -0.022, cr.zCenter); staticRoot.add(d);
     }
-    staticObjects.push({ id: 'county_road', type: 'county_road', name: 'County Road', position: [0, -0.02, cr.zCenter], rotationY: 0,
+    [-1, 1].forEach(function (s) { // white edge lines
+      var e = new THREE.Mesh(new THREE.PlaneGeometry(cr.length, 0.12), MAT.roadPaint);
+      e.rotation.x = -Math.PI / 2; e.position.set(0, -0.022, cr.zCenter + s * (cr.width / 2 - 0.3)); staticRoot.add(e);
+    });
+    staticObjects.push({ id: 'county_road', type: 'county_road', name: 'County Road', position: [0, -0.03, cr.zCenter], rotationY: 0,
       dimensions: { width: cr.width, length: cr.length }, colors: { top: COLORS.asphalt } });
   })();
 
-  // cattle guard at the entrance (steel pipe grid, flush with grade)
+  // culvert where the lease road meets the county road ditch (both sides of the entrance)
   (function () {
-    var w = LEASE.leaseRoad.width, z = LEASE.entrance.z + 3.0;
-    var frame = box(w + 0.6, 0.12, 3.0, MAT.steelDark, 0, -0.05, z);
-    var pipeGeo = new THREE.CylinderGeometry(0.045, 0.045, w, 8);
-    var n = 16;
-    for (var i = 0; i < n; i++) {
-      var p = new THREE.Mesh(pipeGeo, MAT.steel);
-      p.rotation.z = Math.PI / 2;
-      p.position.set(0, 0.0, z - 1.35 + i * (2.7 / (n - 1)));
-      staticRoot.add(p);
-    }
+    var z = LEASE.leaseRoad.zEnd - 0.2, w = LEASE.leaseRoad.width;
     [-1, 1].forEach(function (s) {
-      box(0.25, 0.06, 3.0, MAT.steel, s * (w / 2 + 0.15), 0.0, z);
+      var pipe = new THREE.Mesh(sharedGeo('culvert', function () { return new THREE.CylinderGeometry(0.45, 0.45, 3.2, 18, 1, true); }),
+        new THREE.MeshStandardMaterial({ map: corrugatedTexture(), color: 0xb0b4b8, roughness: 0.6, metalness: 0.7, side: THREE.DoubleSide }));
+      pipe.rotation.z = Math.PI / 2; pipe.position.set(s * (w / 2 + 1.6), -0.25, z); addStatic(pipe, true);
+      var dark = new THREE.Mesh(new THREE.CircleGeometry(0.42, 18), MAT.black);
+      dark.rotation.y = s * Math.PI / 2; dark.position.set(s * (w / 2 + 3.2), -0.25, z); staticRoot.add(dark);
+      // concrete headwall
+      var hw = new THREE.Mesh(new THREE.BoxGeometry(0.25, 1.1, 2.2), MAT.concrete);
+      hw.position.set(s * (w / 2 + 3.05), -0.35, z); addStatic(hw, true);
     });
+    staticObjects.push({ id: 'culvert', type: 'culvert', name: 'Lease Road Culvert', position: [0, -0.25, z], rotationY: 0,
+      dimensions: { diameter: 0.9 }, colors: { steel: COLORS.corrugatedSteel } });
+  })();
+
+  // cattle guard at the entrance
+  (function () {
+    var w = LEASE.leaseRoad.width, z = LEASE.entrance.z + 4.0;
+    var bag = new PartBag();
+    bag.add('steelDark', new THREE.BoxGeometry(w + 0.8, 0.14, 3.2), [0, -0.06, z]);
+    var pipeGeo = sharedGeo('cgPipe', function () { return new THREE.CylinderGeometry(0.05, 0.05, w, 8); });
+    var n = 18;
+    for (var i = 0; i < n; i++) bag.add('steel', pipeGeo, [0, 0.005, z - 1.45 + i * (2.9 / (n - 1))], [0, 0, Math.PI / 2]);
+    [-1, 1].forEach(function (s) { bag.add('steel', new THREE.BoxGeometry(0.3, 0.08, 3.2), [s * (w / 2 + 0.2), -0.0, z]); });
+    staticRoot.add(bag.build(true, true));
     staticObjects.push({ id: 'cattle_guard', type: 'cattle_guard', name: 'Cattle Guard', position: [0, 0, z], rotationY: 0,
-      dimensions: { width: w + 0.6, length: 3.0 }, colors: { steel: COLORS.brushedSteel } });
+      dimensions: { width: w + 0.8, length: 3.2 }, colors: { steel: COLORS.brushedSteel } });
   })();
 
-  // gate posts + open gate panels swung into the lease
+  // BJ blue gate (open), with pipe frame and BJ decal plate
   (function () {
-    var w = LEASE.leaseRoad.width, z = LEASE.entrance.z + 6.0;
+    var w = LEASE.leaseRoad.width, z = LEASE.entrance.z + 8.5;
+    var bag = new PartBag();
+    var postGeo = sharedGeo('gatePost', function () { return new THREE.CylinderGeometry(0.14, 0.14, 2.0, 12); });
     [-1, 1].forEach(function (s) {
-      var post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.8, 12), MAT.galvanized);
-      post.position.set(s * (w / 2 + 0.6), 0.9, z); staticRoot.add(post);
-      // gate panel (open, swung 90 deg into lease along Z)
-      var panel = new THREE.Group();
-      for (var k = 0; k < 4; k++) {
-        var rail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, w / 2, 8), MAT.galvanized);
-        rail.rotation.x = Math.PI / 2; rail.position.set(0, 0.35 + k * 0.35, -w / 4); panel.add(rail);
-      }
-      for (var j = 0; j <= 4; j++) {
-        var v = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.2, 6), MAT.galvanized);
-        v.position.set(0, 0.85, -j * (w / 8)); panel.add(v);
-      }
-      panel.position.set(s * (w / 2 + 0.6), 0, z - 0.1);
-      staticRoot.add(panel);
+      var px = s * (w / 2 + 0.7);
+      bag.add('bjBlue', postGeo, [px, 1.0, z]);
+      bag.add('white', new THREE.SphereGeometry(0.16, 10, 8), [px, 2.05, z]);
+      // gate leaf swung open toward the pad (-Z)
+      var L = w / 2 + 0.2;
+      var tube = sharedGeo('gateTube', function () { return new THREE.CylinderGeometry(0.035, 0.035, 1, 8); });
+      for (var k = 0; k < 4; k++) bag.add('bjBlue', tube, [px, 0.35 + k * 0.42, z - L / 2], [Math.PI / 2, 0, 0], [1, L, 1]);
+      for (var j = 0; j <= 5; j++) bag.add('bjBlue', tube, [px, 0.98, z - j * (L / 5)], null, [1, 1.3, 1]);
+      // diagonal brace
+      var diag = Math.hypot(L, 1.26);
+      var ang = Math.atan2(1.26, L);
+      bag.add('bjBlue', tube, [px, 0.98, z - L / 2], [Math.PI / 2 - ang, 0, 0], [1, diag, 1]);
     });
-    staticObjects.push({ id: 'gate', type: 'lease_gate', name: 'Lease Gate (open)', position: [0, 0, z], rotationY: 0,
-      dimensions: { width: w + 1.2, height: 1.8 }, colors: { steel: COLORS.brushedSteel } });
+    staticRoot.add(bag.build(true, true));
+    staticObjects.push({ id: 'gate', type: 'lease_gate', name: 'Lease Gate (open, BJ blue)', position: [0, 0, z], rotationY: 0,
+      dimensions: { width: w + 1.4, height: 2.0 }, colors: { paint: COLORS.bjBlue } });
   })();
 
-  // wire fence along outside of the berm (posts + 3 wires), gap at entrance road
+  // T-post fence outside the berm, gap at entrance
   (function () {
-    var off = LEASE.berm.width + 0.8;
+    var off = BERM_OUT + 1.2;
     var xE = PAD_HX + off, zE = PAD_HZ + off;
-    var postGeo = new THREE.CylinderGeometry(0.06, 0.07, 1.4, 6);
-    var posts = [];
+    var posts = [], bag = new PartBag();
     function run(x0, z0, x1, z1, skip) {
-      var len = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.round(len / 6));
+      var len = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.round(len / 5));
       for (var i = 0; i <= n; i++) {
         var t = i / n, x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t;
         if (skip && skip(x, z)) continue;
         posts.push([x, z]);
       }
-      for (var k = 0; k < 3; k++) {
-        var y = 0.45 + k * 0.4;
+      for (var k = 0; k < 4; k++) {
+        var y = 0.3 + k * 0.32;
         if (!skip) {
-          var l = Math.hypot(x1 - x0, z1 - z0);
-          var wire = new THREE.Mesh(new THREE.BoxGeometry(l, 0.015, 0.015), MAT.steelDark);
-          wire.position.set((x0 + x1) / 2, y, (z0 + z1) / 2);
-          wire.rotation.y = -Math.atan2(z1 - z0, x1 - x0);
-          staticRoot.add(wire);
+          bag.add('galvanized', new THREE.BoxGeometry(len, 0.012, 0.012), [(x0 + x1) / 2, y, (z0 + z1) / 2], [0, -Math.atan2(z1 - z0, x1 - x0), 0]);
         } else {
-          // south side: two segments either side of road
-          var half = LEASE.leaseRoad.width / 2 + 0.8;
+          var half = LEASE.leaseRoad.width / 2 + 1.2;
           [[x0, -half], [half, x1]].forEach(function (seg) {
-            var l2 = seg[1] - seg[0];
-            var wire2 = new THREE.Mesh(new THREE.BoxGeometry(l2, 0.015, 0.015), MAT.steelDark);
-            wire2.position.set((seg[0] + seg[1]) / 2, y, z0);
-            staticRoot.add(wire2);
+            bag.add('galvanized', new THREE.BoxGeometry(seg[1] - seg[0], 0.012, 0.012), [(seg[0] + seg[1]) / 2, y, z0]);
           });
         }
       }
     }
     run(-xE, -zE, xE, -zE);
-    run(-xE, zE, xE, zE, function (x) { return Math.abs(x) < LEASE.leaseRoad.width / 2 + 0.8; });
+    run(-xE, zE, xE, zE, function (x) { return Math.abs(x) < LEASE.leaseRoad.width / 2 + 1.2; });
     run(-xE, -zE, -xE, zE);
     run(xE, -zE, xE, zE);
-    var inst = new THREE.InstancedMesh(postGeo, MAT.wood, posts.length);
-    var mtx = new THREE.Matrix4();
-    posts.forEach(function (p, i) { mtx.makeTranslation(p[0], 0.7, p[1]); inst.setMatrixAt(i, mtx); });
+    var postGeo = new THREE.BoxGeometry(0.05, 1.45, 0.05);
+    var inst = new THREE.InstancedMesh(postGeo, MAT.galvanized, posts.length);
+    posts.forEach(function (p, i) { inst.setMatrixAt(i, xform([p[0], 0.68, p[1]])); });
+    inst.castShadow = SHADOWS;
     staticRoot.add(inst);
+    staticRoot.add(bag.build(false, false));
     staticObjects.push({ id: 'fence', type: 'perimeter_fence', name: 'Perimeter Fence', position: [0, 0, 0], rotationY: 0,
-      dimensions: { height: 1.4, posts: posts.length }, colors: { posts: '#6b4f33' } });
+      dimensions: { height: 1.4, posts: posts.length }, colors: { posts: COLORS.brushedSteel } });
   })();
 
-  // lease sign near entrance (right side of lease road), canvas decal 1024x256
+  // lease sign (right side of lease road) on steel posts with crisp 1024x256 decal
   (function () {
-    var x = LEASE.leaseRoad.width / 2 + 3.0, z = LEASE.entrance.z + 12;
-    [-1.3, 1.3].forEach(function (dx) {
-      var p = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.6, 0.12), MAT.wood);
-      p.position.set(x + dx, 1.3, z + 0.05); staticRoot.add(p);
-    });
-    var board = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.8, 0.06), MAT.white);
-    board.position.set(x, 2.05, z); staticRoot.add(board);
+    var x = LEASE.leaseRoad.width / 2 + 4.5, z = LEASE.entrance.z + 16;
+    var bag = new PartBag();
+    [-1.35, 1.35].forEach(function (dx) { bag.add('galvanized', new THREE.BoxGeometry(0.1, 2.9, 0.1), [x + dx, 1.45, z - 0.06]); });
+    bag.add('white', new THREE.BoxGeometry(3.4, 0.86, 0.06), [x, 2.25, z]);
+    staticRoot.add(bag.build(true, true));
     var tex = decalTexture('lease_sign', function (g, W, H) {
       g.fillStyle = '#f8fafc'; g.fillRect(0, 0, W, H);
-      g.fillStyle = '#15499f'; g.fillRect(0, 0, W, 92);
-      g.fillStyle = '#ffffff'; g.font = '900 64px Arial, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText('BJ ENERGY SOLUTIONS', W / 2, 48);
-      g.fillStyle = '#15499f'; g.font = '900 70px Arial, Helvetica, sans-serif';
-      g.fillText('FRAC LEASE  •  AUTHORIZED PERSONNEL ONLY', W / 2, 140);
-      g.fillStyle = '#0f172a'; g.font = '700 46px Arial, Helvetica, sans-serif';
-      g.fillText('HARD HAT  •  SAFETY GLASSES  •  H2S MONITOR REQUIRED', W / 2, 212);
+      g.fillStyle = '#15499f'; g.fillRect(0, 0, W, 96);
+      // BJ mark
+      g.fillStyle = '#ffffff'; g.font = '900 70px Arial, Helvetica, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
+      g.fillText('BJ', 30, 50);
+      g.font = '800 52px Arial, Helvetica, sans-serif'; g.textAlign = 'center';
+      g.fillText('ENERGY SOLUTIONS', W / 2 + 40, 50);
+      g.fillStyle = '#15499f'; g.font = '900 62px Arial, Helvetica, sans-serif';
+      g.fillText('FRAC LEASE  •  AUTHORIZED PERSONNEL ONLY', W / 2, 142);
+      g.fillStyle = '#0f172a'; g.font = '700 42px Arial, Helvetica, sans-serif';
+      g.fillText('HARD HAT  •  SAFETY GLASSES  •  FR CLOTHING  •  H2S MONITOR', W / 2, 212);
       g.strokeStyle = '#15499f'; g.lineWidth = 10; g.strokeRect(5, 5, W - 10, H - 10);
     });
     var dm = decalMaterial(tex, false);
-    var front = new THREE.Mesh(new THREE.PlaneGeometry(3.16, 0.79), dm);
-    front.position.set(x, 2.05, z + 0.031); staticRoot.add(front);
-    var back = new THREE.Mesh(new THREE.PlaneGeometry(3.16, 0.79), dm);
-    back.position.set(x, 2.05, z - 0.031); back.rotation.y = Math.PI; staticRoot.add(back);
+    var front = new THREE.Mesh(new THREE.PlaneGeometry(3.36, 0.84), dm);
+    front.position.set(x, 2.25, z + 0.031); staticRoot.add(front);
+    var back = new THREE.Mesh(new THREE.PlaneGeometry(3.36, 0.84), dm);
+    back.position.set(x, 2.25, z - 0.031); back.rotation.y = Math.PI; staticRoot.add(back);
     staticObjects.push({ id: 'lease_sign', type: 'lease_sign', name: 'Lease Sign', position: [x, 0, z], rotationY: 0,
-      dimensions: { width: 3.2, height: 2.6 }, colors: { face: '#f8fafc', brand: COLORS.bjBlue } });
+      dimensions: { width: 3.4, height: 2.9 }, colors: { face: '#f8fafc', brand: COLORS.bjBlue } });
   })();
 
-  // containment / bermed staging area in the NW corner of the pad (lined with black EPDM)
+  // lined containment area in the NW corner (black EPDM liner, dirt berm walls)
   (function () {
-    var x0 = -56, x1 = -30, z0 = -42, z1 = -26;
+    var x0 = -116, x1 = -84, z0 = -86, z1 = -66;
     var liner = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), MAT.epdm);
     liner.rotation.x = -Math.PI / 2; liner.position.set((x0 + x1) / 2, 0.006, (z0 + z1) / 2); staticRoot.add(liner);
-    var h = 0.45, t = 0.6;
-    function wall(cx, cz, w, d) { box(w, h, d, MAT.berm, cx, h / 2, cz); }
+    var h = 0.5, t = 0.7, bag = new PartBag();
+    function wall(cx, cz, w, d) { bag.add('berm', new THREE.BoxGeometry(w, h, d), [cx, h / 2, cz]); }
     wall((x0 + x1) / 2, z0, x1 - x0 + t, t);
     wall((x0 + x1) / 2, z1, x1 - x0 + t, t);
     wall(x0, (z0 + z1) / 2, t, z1 - z0 + t);
     wall(x1, (z0 + z1) / 2, t, z1 - z0 + t);
+    staticRoot.add(bag.build(true, true));
     staticObjects.push({ id: 'containment', type: 'containment_berm', name: 'Lined Containment Area', position: [(x0 + x1) / 2, 0, (z0 + z1) / 2], rotationY: 0,
       dimensions: { width: x1 - x0, depth: z1 - z0, bermHeight: h }, colors: { liner: COLORS.epdmBlack, berm: COLORS.berm } });
   })();
 
+  // windsock near the entrance
+  var windsock = null;
+  (function () {
+    var x = -(LEASE.leaseRoad.width / 2 + 5), z = LEASE.entrance.z + 20;
+    var bag = new PartBag();
+    bag.add('galvanized', new THREE.CylinderGeometry(0.06, 0.08, 7, 10), [x, 3.5, z]);
+    bag.add('steelDark', new THREE.CylinderGeometry(0.32, 0.32, 0.05, 14), [x, 6.95, z], [Math.PI / 2, 0, 0]);
+    staticRoot.add(bag.build(true, true));
+    windsock = new THREE.Group();
+    var cols = [0xf97316, 0xf8fafc, 0xf97316, 0xf8fafc, 0xf97316];
+    for (var i = 0; i < 5; i++) {
+      var r0 = 0.3 - i * 0.035, r1 = 0.3 - (i + 1) * 0.035;
+      var seg = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, 0.55, 12, 1, true),
+        new THREE.MeshStandardMaterial({ color: cols[i], roughness: 0.8, side: THREE.DoubleSide }));
+      seg.rotation.z = -Math.PI / 2; seg.position.x = 0.3 + i * 0.55 + 0.275;
+      windsock.add(seg);
+    }
+    windsock.position.set(x, 6.9, z);
+    windsock.rotation.y = 0.6;
+    scene.add(windsock);
+    staticObjects.push({ id: 'windsock', type: 'windsock', name: 'Wind Sock', position: [x, 0, z], rotationY: 0, dimensions: { height: 7 }, colors: { sock: '#f97316' } });
+  })();
+
+  // light towers (unlit) at the four pad corners, inside the pad
+  (function () {
+    var spots = [[-114, -84, 0.8], [114, -84, -0.8], [-114, 84, 2.4], [114, 84, -2.4]];
+    var bag = new PartBag();
+    spots.forEach(function (s) {
+      var x = s[0], z = s[1];
+      bag.add('white', new THREE.BoxGeometry(2.4, 1.1, 1.2), [x, 0.85, z]);            // generator housing
+      bag.add('black', new THREE.BoxGeometry(2.5, 0.3, 1.3), [x, 0.25, z]);             // trailer frame
+      [-0.8, 0.8].forEach(function (dx) {
+        bag.add('black', new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12), [x + dx, 0.32, z + 0.66], [Math.PI / 2, 0, 0]);
+        bag.add('black', new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12), [x + dx, 0.32, z - 0.66], [Math.PI / 2, 0, 0]);
+      });
+      bag.add('galvanized', new THREE.BoxGeometry(0.12, 2.2, 0.9), [x - 1.8, 0.2, z]);  // tongue
+      bag.add('galvanized', new THREE.CylinderGeometry(0.07, 0.11, 8.5, 10), [x, 5.6, z]); // mast
+      bag.add('steelDark', new THREE.BoxGeometry(1.6, 0.08, 0.08), [x, 9.8, z], [0, s[2], 0]);
+      for (var k = 0; k < 4; k++) {
+        var off = -0.6 + k * 0.4;
+        bag.add('lamp', new THREE.BoxGeometry(0.34, 0.28, 0.12), [x + off * Math.cos(s[2]), 9.65, z - off * Math.sin(s[2])], [0.5, s[2], 0]);
+      }
+      // outriggers
+      [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(function (o) {
+        bag.add('steelDark', new THREE.BoxGeometry(0.08, 0.08, 1.2), [x + o[0] * 1.2, 0.5, z + o[1] * 0.9], [Math.PI / 2 - o[1] * 0.5, 0, 0]);
+      });
+    });
+    staticRoot.add(bag.build(true, true));
+    spots.forEach(function (s, i) {
+      staticObjects.push({ id: 'light_tower_' + (i + 1), type: 'light_tower', name: 'Light Tower ' + (i + 1) + ' (unlit)', position: [s[0], 0, s[1]], rotationY: 0,
+        dimensions: { mastHeight: 9.8 }, colors: { housing: '#f1f1ee' } });
+    });
+  })();
+
+  // porta-johns + small company (tool) trailer near entrance, east side of lease road
+  (function () {
+    var bag = new PartBag();
+    var px = 17;
+    for (var i = 0; i < 3; i++) {
+      var z = 112 + i * 1.5;
+      bag.add('plastic', new THREE.BoxGeometry(1.2, 2.3, 1.2), [px, 1.15, z]);
+      bag.add('white', new THREE.BoxGeometry(1.3, 0.12, 1.3), [px, 2.36, z]);
+      bag.add('portaGrey', new THREE.BoxGeometry(0.06, 1.6, 0.7), [px - 0.61, 1.1, z]);
+    }
+    // company trailer: white box with BJ blue stripe, tandem axle
+    var tx = 24, tz = 118;
+    bag.add('white', new THREE.BoxGeometry(7.3, 2.6, 2.5), [tx, 1.95, tz]);
+    bag.add('bjBlue', new THREE.BoxGeometry(7.32, 0.35, 2.52), [tx, 1.35, tz]);
+    bag.add('steelDark', new THREE.BoxGeometry(7.6, 0.25, 2.3), [tx, 0.55, tz]);
+    bag.add('steelDark', new THREE.BoxGeometry(1.6, 0.15, 0.12), [tx - 4.4, 0.55, tz]);
+    [-0.7, 0.7].forEach(function (dx) {
+      bag.add('black', new THREE.CylinderGeometry(0.4, 0.4, 0.28, 14), [tx + dx, 0.4, tz + 1.2], [Math.PI / 2, 0, 0]);
+      bag.add('black', new THREE.CylinderGeometry(0.4, 0.4, 0.28, 14), [tx + dx, 0.4, tz - 1.2], [Math.PI / 2, 0, 0]);
+    });
+    bag.add('glassDark', new THREE.BoxGeometry(0.05, 1.9, 0.9), [tx + 3.67, 1.9, tz]);
+    staticRoot.add(bag.build(true, true));
+    var stripe = decalTexture('trailer_bj', function (g, W, H) {
+      g.clearRect(0, 0, W, H);
+      g.fillStyle = '#15499f'; g.font = '900 200px Arial, Helvetica, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
+      g.fillText('BJ', 20, H / 2 + 6);
+      g.fillStyle = '#0f172a'; g.font = '800 110px Arial, Helvetica, sans-serif';
+      g.fillText('ENERGY SOLUTIONS', 210, H / 2 + 8);
+    });
+    var sm = new THREE.MeshStandardMaterial({ map: stripe, transparent: true, roughness: 0.5,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    [1, -1].forEach(function (s) {
+      var p = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 1.1), sm);
+      p.position.set(tx + 0.6, 2.4, tz + s * 1.256); if (s < 0) p.rotation.y = Math.PI;
+      staticRoot.add(p);
+    });
+    staticObjects.push({ id: 'porta_johns', type: 'porta_john', name: 'Porta-Johns (3)', position: [px, 0, 113.5], rotationY: 0, dimensions: { width: 1.2, depth: 4.2 }, colors: { body: '#2563eb' } });
+    staticObjects.push({ id: 'company_trailer', type: 'company_trailer', name: 'Company Tool Trailer', position: [tx, 0, tz], rotationY: 0, dimensions: { length: 7.3, width: 2.5 }, colors: { body: '#f1f1ee', stripe: COLORS.bjBlue } });
+  })();
+
+  // reflective delineator posts along the lease road and entrance
+  (function () {
+    var pts = [], w = LEASE.leaseRoad.width / 2 + 1.2;
+    for (var z = 96; z <= 138; z += 7) { pts.push([-w, z]); pts.push([w, z]); }
+    var postGeo = new THREE.BoxGeometry(0.08, 1.1, 0.04);
+    var inst = new THREE.InstancedMesh(postGeo, MAT.white, pts.length);
+    var band = new THREE.InstancedMesh(new THREE.BoxGeometry(0.085, 0.12, 0.045), MAT.orange, pts.length * 2);
+    pts.forEach(function (p, i) {
+      inst.setMatrixAt(i, xform([p[0], 0.5, p[1]]));
+      band.setMatrixAt(i * 2, xform([p[0], 0.92, p[1]]));
+      band.setMatrixAt(i * 2 + 1, xform([p[0], 0.74, p[1]]));
+    });
+    staticRoot.add(inst); staticRoot.add(band);
+  })();
+
+  // power poles with sagging lines along the far side of the county road
+  (function () {
+    var z = LEASE.countyRoad.zCenter + LEASE.countyRoad.width / 2 + 5;
+    var xs = [], bag = new PartBag();
+    for (var x = -420; x <= 420; x += 60) xs.push(x);
+    xs.forEach(function (x) {
+      bag.add('wood', new THREE.CylinderGeometry(0.14, 0.2, 11, 8), [x, 5.5, z]);
+      bag.add('wood', new THREE.BoxGeometry(2.4, 0.12, 0.12), [x, 10.2, z]);
+      [-1, 0, 1].forEach(function (k) { bag.add('steelDark', new THREE.CylinderGeometry(0.05, 0.05, 0.18, 6), [x + k * 1.0, 10.35, z]); });
+    });
+    staticRoot.add(bag.build(true, false));
+    var lp = [];
+    for (var i = 0; i < xs.length - 1; i++) {
+      for (var k = -1; k <= 1; k++) {
+        var segs = 10;
+        for (var s = 0; s < segs; s++) {
+          var t0 = s / segs, t1 = (s + 1) / segs;
+          var sag = function (t) { return 10.4 - 1.3 * 4 * t * (1 - t); };
+          lp.push(xs[i] + (xs[i + 1] - xs[i]) * t0, sag(t0), z + k * 1.0, xs[i] + (xs[i + 1] - xs[i]) * t1, sag(t1), z + k * 1.0);
+        }
+      }
+    }
+    var lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+    scene.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x1f2937 })));
+  })();
+
+  // distant pumpjack + tank battery for context (off lease, north-west)
+  (function () {
+    var bag = new PartBag();
+    // tank battery
+    var bx = -230, bz = -170;
+    var tankPad = new THREE.Mesh(new THREE.CircleGeometry(26, 32), MAT.skirt);
+    tankPad.rotation.x = -Math.PI / 2; tankPad.position.set(bx + 8, -0.06, bz + 6); staticRoot.add(tankPad);
+    for (var i = 0; i < 3; i++) {
+      var x = bx + i * 9;
+      bag.add('tankWhite', new THREE.CylinderGeometry(3.6, 3.6, 7.3, 24), [x, 3.65, bz]);
+      bag.add('steelDark', new THREE.CylinderGeometry(3.65, 3.65, 0.2, 24), [x, 7.35, bz]);
+      bag.add('rust', new THREE.CylinderGeometry(3.62, 3.62, 0.5, 24), [x, 0.3, bz]);
+      bag.add('galvanized', new THREE.CylinderGeometry(0.05, 0.05, 7.3, 6), [x + 3.7, 3.65, bz + 0.6]);
+    }
+    // separator (horizontal)
+    bag.add('tankWhite', new THREE.CylinderGeometry(0.8, 0.8, 6, 16), [bx + 6, 1.4, bz + 12], [0, 0, Math.PI / 2]);
+    bag.add('steelDark', new THREE.BoxGeometry(6.4, 0.6, 1.8), [bx + 6, 0.3, bz + 12]);
+    // containment ring wall
+    var ring = new THREE.Mesh(new THREE.TorusGeometry(22, 0.5, 6, 40), MAT.berm);
+    ring.rotation.x = Math.PI / 2; ring.scale.z = 0.8; ring.position.set(bx + 8, 0.1, bz + 5); staticRoot.add(ring);
+
+    // pumpjack
+    var px = -190, pz = -120;
+    bag.add('concrete', new THREE.BoxGeometry(7, 0.4, 2.4), [px, 0.2, pz]);
+    // samson post (A-frame)
+    [-0.9, 0.9].forEach(function (dz) {
+      bag.add('pumpjack', new THREE.BoxGeometry(0.25, 5.2, 0.25), [px - 0.6, 2.8, pz + dz], [0, 0, -0.18]);
+      bag.add('pumpjack', new THREE.BoxGeometry(0.25, 5.2, 0.25), [px + 0.6, 2.8, pz + dz], [0, 0, 0.18]);
+    });
+    var tilt = 0.12;
+    bag.add('pumpjack', new THREE.BoxGeometry(7.2, 0.45, 0.5), [px, 5.6, pz], [0, 0, tilt]); // walking beam
+    // horsehead at well end (+x)
+    bag.add('pumpjack', new THREE.BoxGeometry(0.5, 1.8, 0.6), [px + 3.7, 5.2, pz]);
+    bag.add('pumpjack', new THREE.CylinderGeometry(0.9, 0.9, 0.6, 12, 1, false, 0, Math.PI), [px + 3.7, 5.2, pz], [Math.PI / 2, 0, -Math.PI / 2]);
+    // crank / counterweights / gearbox at back
+    bag.add('steelDark', new THREE.BoxGeometry(1.8, 1.2, 1.4), [px - 3.2, 1.0, pz]);
+    [-0.8, 0.8].forEach(function (dz) { bag.add('pumpjack', new THREE.CylinderGeometry(1.1, 1.1, 0.25, 16), [px - 3.4, 1.9, pz + dz], [Math.PI / 2, 0, 0]); });
+    bag.add('pumpjack', new THREE.BoxGeometry(0.2, 3.6, 0.2), [px - 3.3, 3.7, pz - 0.5], [0, 0, 0.1]);
+    bag.add('pumpjack', new THREE.BoxGeometry(0.2, 3.6, 0.2), [px - 3.3, 3.7, pz + 0.5], [0, 0, 0.1]);
+    // wellhead under horsehead
+    bag.add('steel', new THREE.CylinderGeometry(0.18, 0.2, 1.6, 10), [px + 3.9, 0.8, pz]);
+    staticRoot.add(bag.build(true, false));
+  })();
+
+  // conifer forest (pines/spruce) + aspen groves, instanced; kept clear of pad, roads, entrance
+  (function () {
+    var rnd = seeded(2024);
+    function blocked(x, z, margin) {
+      margin = margin || 0;
+      var lim = PAD_HX + BERM_OUT + 6 + margin;
+      if (Math.abs(x) < lim && Math.abs(z) < PAD_HZ + BERM_OUT + 6 + margin) return true;
+      if (Math.abs(x) < LEASE.leaseRoad.width / 2 + 8 && z > PAD_HZ && z < LEASE.countyRoad.zCenter + 10) return true;
+      if (Math.abs(z - LEASE.countyRoad.zCenter) < LEASE.countyRoad.width / 2 + 7) return true;
+      if (x < -180 && x > -280 && z < -120 && z > -220) return true; // tank battery area
+      if (x > -215 && x < -165 && z > -140 && z < -100) return true; // pumpjack area
+      return false;
+    }
+    var conifers = [], aspens = [], clumps = [];
+    function addTree(x, z, s) {
+      if (rnd() < 0.16) aspens.push([x, z, s * (0.8 + rnd() * 0.4), rnd() * Math.PI * 2]);
+      else conifers.push([x, z, s, rnd() * Math.PI * 2, rnd()]);
+    }
+    // 1) tree lines / clumps just outside the lease fence
+    var fx = PAD_HX + BERM_OUT + 14, fz = PAD_HZ + BERM_OUT + 14;
+    for (var side = 0; side < 4; side++) {
+      var n = side % 2 === 0 ? 46 : 34;
+      for (var i = 0; i < n; i++) {
+        var t = (i + rnd() * 0.6) / n;
+        for (var row = 0; row < 3; row++) {
+          if (rnd() < 0.25) continue;
+          var off = row * 7 + rnd() * 4;
+          var x, z;
+          if (side === 0) { x = -fx + t * fx * 2; z = -fz - off; }
+          else if (side === 1) { x = -fx + t * fx * 2; z = fz + off; if (Math.abs(x) < 26) continue; }
+          else if (side === 2) { x = -fx - off; z = -fz + t * fz * 2; }
+          else { x = fx + off; z = -fz + t * fz * 2; }
+          if (blocked(x, z)) continue;
+          addTree(x, z, 0.8 + rnd() * 0.7);
+        }
+      }
+    }
+    // 2) scattered groves receding into the distance
+    var groves = lowPower ? 70 : 110;
+    for (var gI = 0; gI < groves; gI++) {
+      var ga = rnd() * Math.PI * 2, gd = 170 + Math.pow(rnd(), 0.8) * 950;
+      var gx = Math.cos(ga) * gd * 1.1, gz = Math.sin(ga) * gd;
+      var cnt = 6 + Math.floor(rnd() * 22), spread = 18 + rnd() * 45;
+      var aspenGrove = rnd() < 0.22;
+      for (var c = 0; c < cnt; c++) {
+        var x2 = gx + (rnd() + rnd() - 1) * spread, z2 = gz + (rnd() + rnd() - 1) * spread;
+        if (blocked(x2, z2)) continue;
+        var s2 = (0.8 + rnd() * 0.8) * (1 + gd / 900);
+        if (aspenGrove && rnd() < 0.8) aspens.push([x2, z2, s2 * 0.9, rnd() * 6.28]);
+        else addTree(x2, z2, s2);
+      }
+    }
+    // 3) lone scattered trees
+    for (var L = 0; L < (lowPower ? 120 : 220); L++) {
+      var lx = (rnd() - 0.5) * 2000, lz = (rnd() - 0.5) * 2000;
+      if (blocked(lx, lz)) continue;
+      addTree(lx, lz, 0.8 + rnd() * 0.9);
+    }
+    // grass / sage clumps
+    for (var cc = 0; cc < (lowPower ? 500 : 800); cc++) {
+      var cx = (rnd() - 0.5) * 900, cz = (rnd() - 0.5) * 900;
+      if (blocked(cx, cz, -4)) continue;
+      clumps.push([cx, cz, 0.5 + rnd() * 0.8, rnd() * Math.PI]);
+    }
+
+    // conifer geometry: trunk + 4 stacked cones, vertex colours (unit height ~ 1)
+    var trunkG = new THREE.CylinderGeometry(0.025, 0.04, 0.18, 5); 
+    var parts = [{ geo: trunkG, m: xform([0, 0.09, 0]), col: [0.32, 0.22, 0.14] }];
+    var tiers = [[0.30, 0.42, 0.30], [0.25, 0.38, 0.52], [0.19, 0.34, 0.72], [0.12, 0.30, 0.88]];
+    tiers.forEach(function (tt, k) {
+      parts.push({ geo: new THREE.ConeGeometry(tt[0], tt[1], 7), m: xform([0, tt[2] + tt[1] / 2 - 0.02, 0]), col: [0.75 + k * 0.06, 0.8 + k * 0.05, 0.75] });
+    });
+    function mergeColored(ps) {
+      var g = mergeParts(ps.map(function (p) { return { geo: p.geo, m: p.m }; }));
+      var cols = [], idx = 0;
+      ps.forEach(function (p) {
+        var gg = p.geo.index ? p.geo.toNonIndexed() : p.geo;
+        var cnt = gg.getAttribute('position').count;
+        for (var q = 0; q < cnt; q++) cols.push(p.col[0], p.col[1], p.col[2]);
+      });
+      g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+      return g;
+    }
+    var coniferGeo = mergeColored(parts);
+    var coniferMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true });
+    var ci = new THREE.InstancedMesh(coniferGeo, coniferMat, conifers.length);
+    var shades = [new THREE.Color(0x2f5233), new THREE.Color(0x3a6138), new THREE.Color(0x274a3a), new THREE.Color(0x44693a), new THREE.Color(0x35563f)];
+    conifers.forEach(function (t, k) {
+      var hgt = 7.5 * t[2] * (0.85 + t[4] * 0.4), wide = 7.0 * t[2] * (0.8 + (1 - t[4]) * 0.35);
+      ci.setMatrixAt(k, xform([t[0], -0.07, t[1]], [0, t[3], 0], [wide, hgt, wide]));
+      ci.setColorAt(k, shades[Math.floor(t[4] * shades.length) % shades.length]);
+    });
+    ci.castShadow = SHADOWS && !lowPower;
+    staticRoot.add(ci);
+
+    // aspen: pale trunk + rounded crown
+    var asp = mergeColored([
+      { geo: new THREE.CylinderGeometry(0.018, 0.028, 0.45, 5), m: xform([0, 0.225, 0]), col: [0.92, 0.9, 0.82] },
+      { geo: new THREE.IcosahedronGeometry(0.15, 0), m: xform([0, 0.62, 0], [0.3, 0.4, 0], [1, 2.3, 1]), col: [1, 1, 1] },
+      { geo: new THREE.IcosahedronGeometry(0.11, 0), m: xform([0.06, 0.5, 0.03], [0, 1.1, 0.2], [1, 1.8, 1]), col: [0.86, 0.88, 0.8] },
+      { geo: new THREE.IcosahedronGeometry(0.09, 0), m: xform([-0.05, 0.78, -0.03], [0.2, 2.0, 0], [1, 1.7, 1]), col: [1.05, 1.02, 0.92] }
+    ]);
+    var ai = new THREE.InstancedMesh(asp, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true }), aspens.length);
+    var aShades = [new THREE.Color(0xc9a93a), new THREE.Color(0xa89a36), new THREE.Color(0x8a9a3e), new THREE.Color(0xd2b24a)];
+    aspens.forEach(function (t, k) {
+      var hgt = 9 * t[2], wide = 5.2 * t[2];
+      ai.setMatrixAt(k, xform([t[0], -0.07, t[1]], [0, t[3], 0], [wide, hgt, wide]));
+      ai.setColorAt(k, aShades[k % aShades.length]);
+    });
+    ai.castShadow = SHADOWS && !lowPower;
+    staticRoot.add(ai);
+
+    // grass / sage clumps
+    var blade = mergeParts([
+      { geo: new THREE.ConeGeometry(0.25, 0.9, 4), m: xform([0, 0.45, 0]) },
+      { geo: new THREE.ConeGeometry(0.22, 0.7, 4), m: xform([0.15, 0.35, 0.05], [0.2, 0.8, 0.3]) },
+      { geo: new THREE.ConeGeometry(0.2, 0.75, 4), m: xform([-0.12, 0.37, 0.1], [-0.25, 0.3, -0.2]) }
+    ]);
+    var gi = new THREE.InstancedMesh(blade, MAT.grassClump, clumps.length);
+    clumps.forEach(function (b, k) { gi.setMatrixAt(k, xform([b[0], -0.07, b[1]], [0, b[3], 0], b[2])); });
+    staticRoot.add(gi);
+    window.__treeCounts = { conifers: conifers.length, aspens: aspens.length };
+  })();
+
   // =====================================================================
-  // 7. WELLHEAD / FRAC TREE (entity type "wellhead")
+  // 8. WELLHEAD / FRAC TREE (entity type "wellhead")
   // =====================================================================
+  var labelsVisible = true;
   var labelCache = {};
   function labelTexture(text) {
     if (labelCache[text]) return labelCache[text];
     var c = makeCanvas(512, 128), g = c.getContext('2d');
-    g.fillStyle = 'rgba(21,73,159,0.92)';
+    g.fillStyle = 'rgba(21,73,159,0.94)';
     roundRect(g, 4, 4, 504, 120, 26); g.fill();
     g.lineWidth = 6; g.strokeStyle = '#ffffff'; roundRect(g, 4, 4, 504, 120, 26); g.stroke();
-    g.fillStyle = '#ffffff'; g.font = '900 76px Arial, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#ffffff'; g.font = '900 74px Arial, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText(text, 256, 68, 480);
-    var t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding;
+    var t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = MAX_ANISO;
     labelCache[text] = t;
     return t;
   }
@@ -807,25 +1696,59 @@
     g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
     g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
   }
-  var labelsVisible = true;
+  // well name stencil tag (canvas texture per name)
+  function tagTexture(text) {
+    var key = 'tag:' + text;
+    if (labelCache[key]) return labelCache[key];
+    var c = makeCanvas(512, 128), g = c.getContext('2d');
+    g.fillStyle = '#e8e4d8'; g.fillRect(0, 0, 512, 128);
+    g.strokeStyle = '#15499f'; g.lineWidth = 10; g.strokeRect(6, 6, 500, 116);
+    g.fillStyle = '#15499f'; g.font = '900 64px Arial, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(text.toUpperCase(), 256, 50, 470);
+    g.fillStyle = '#0f172a'; g.font = '700 30px Arial, Helvetica, sans-serif';
+    g.fillText('BJ ENERGY SOLUTIONS', 256, 100);
+    var t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = MAX_ANISO;
+    labelCache[key] = t;
+    return t;
+  }
+  function gaugeTexture() {
+    if (TEX.gauge) return TEX.gauge;
+    var c = makeCanvas(128, 128), g = c.getContext('2d');
+    g.fillStyle = '#f8fafc'; g.beginPath(); g.arc(64, 64, 60, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#111827'; g.lineWidth = 5; g.stroke();
+    g.lineWidth = 3;
+    for (var i = 0; i <= 10; i++) {
+      var a = Math.PI * 0.75 + i / 10 * Math.PI * 1.5;
+      g.beginPath(); g.moveTo(64 + Math.cos(a) * 44, 64 + Math.sin(a) * 44); g.lineTo(64 + Math.cos(a) * 54, 64 + Math.sin(a) * 54); g.stroke();
+    }
+    g.strokeStyle = '#c8202a'; g.lineWidth = 4;
+    var na = Math.PI * 0.75 + 0.62 * Math.PI * 1.5;
+    g.beginPath(); g.moveTo(64, 64); g.lineTo(64 + Math.cos(na) * 46, 64 + Math.sin(na) * 46); g.stroke();
+    g.fillStyle = '#111827'; g.beginPath(); g.arc(64, 64, 5, 0, Math.PI * 2); g.fill();
+    var t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding;
+    TEX.gauge = t;
+    return t;
+  }
 
-  // gate valve: body + bonnet + stem + handwheel. Handwheel axis along local +X (for wing) – group rotated by caller.
-  // Built along local Y? We'll build valve with flow axis along X and handwheel on +Y? Simpler: valve flow axis = local X,
-  // stem/handwheel pointing up (+Y) for master valves; for wing valves the wheel faces outward horizontally.
+  // handwheel: rim + 5 spokes + hub + invisible finger hit target. Built in XY plane (axis along Z).
   function makeHandwheel(radius, mat, valveId) {
     var wheel = new THREE.Group();
-    var rim = new THREE.Mesh(sharedGeo('rim' + radius, function () { return new THREE.TorusGeometry(radius, radius * 0.11, 8, 28); }), mat);
-    wheel.add(rim);
-    for (var i = 0; i < 4; i++) {
-      var spoke = new THREE.Mesh(sharedGeo('spoke' + radius, function () { return new THREE.BoxGeometry(radius * 2, radius * 0.12, radius * 0.09); }), mat);
-      spoke.rotation.z = i * Math.PI / 4;
-      wheel.add(spoke);
+    var bag = new PartBag();
+    var rimGeo = sharedGeo('rim' + radius, function () { return new THREE.TorusGeometry(radius, radius * 0.1, 8, 28); });
+    bag.bags.rim = [{ geo: rimGeo, m: xform() }];
+    var spokeGeo = sharedGeo('spoke' + radius, function () { return new THREE.BoxGeometry(radius * 0.95, radius * 0.1, radius * 0.08); });
+    for (var i = 0; i < 5; i++) {
+      var a = i / 5 * Math.PI * 2;
+      bag.addM('spoke', spokeGeo, xform([Math.cos(a) * radius * 0.5, Math.sin(a) * radius * 0.5, 0], [0, 0, a]));
     }
-    var hub = new THREE.Mesh(sharedGeo('hub' + radius, function () { return new THREE.CylinderGeometry(radius * 0.22, radius * 0.22, radius * 0.3, 12); }), MAT.steelDark);
+    var merged = mergeParts(bag.bags.rim.concat(bag.bags.spoke));
+    var rimMesh = new THREE.Mesh(merged, mat);
+    rimMesh.castShadow = SHADOWS;
+    wheel.add(rimMesh);
+    var hub = new THREE.Mesh(sharedGeo('hub' + radius, function () { return new THREE.CylinderGeometry(radius * 0.2, radius * 0.2, radius * 0.32, 12); }), MAT.steelDark);
     hub.rotation.x = Math.PI / 2;
     wheel.add(hub);
-    // invisible larger hit target for easy finger tapping
-    var hit = new THREE.Mesh(sharedGeo('hit' + radius, function () { return new THREE.CylinderGeometry(radius * 1.25, radius * 1.25, radius * 0.5, 12); }),
+    var hit = new THREE.Mesh(sharedGeo('hit' + radius, function () { return new THREE.CylinderGeometry(radius * 1.3, radius * 1.3, radius * 0.6, 12); }),
       new THREE.MeshBasicMaterial({ visible: false }));
     hit.rotation.x = Math.PI / 2;
     wheel.add(hit);
@@ -834,138 +1757,187 @@
     return wheel;
   }
 
+  // static (non-moving) parts of the frac tree, merged per material, built once and cloned per well
+  var treeTemplate = null;
+  function buildTreeTemplate() {
+    var b = new PartBag();
+    var HX = Math.PI / 2;
+
+    // --- cellar: corrugated steel ring, top lip at +0.06, dark interior floor below grade
+    b.add('corr', sharedGeo('cellar', function () { return new THREE.CylinderGeometry(1.3, 1.3, 0.9, 36, 1, true); }), [0, -0.39, 0]);
+    b.add('steel', sharedGeo('cellarLip', function () { return new THREE.TorusGeometry(1.3, 0.045, 6, 36); }), [0, 0.06, 0], [HX, 0, 0]);
+    // plywood / mat boards around the cellar (square frame)
+    var pw = 3.6, t = 0.06;
+    b.add('plywood', new THREE.BoxGeometry(pw, t, 0.85), [0, t / 2, -(1.3 + 0.425)]);
+    b.add('plywood', new THREE.BoxGeometry(pw, t, 0.85), [0, t / 2, (1.3 + 0.425)]);
+    b.add('plywood', new THREE.BoxGeometry(0.85, t, pw - 1.7), [-(1.3 + 0.425), t / 2, 0]);
+    b.add('plywood', new THREE.BoxGeometry(0.85, t, pw - 1.7), [(1.3 + 0.425), t / 2, 0]);
+    // steel grate walk strips on two sides
+    var grateBar = sharedGeo('grateBar', function () { return new THREE.BoxGeometry(0.8, 0.025, 0.03); });
+    for (var gi = 0; gi < 14; gi++) {
+      var gz = 1.38 + gi * 0.055;
+      b.add('galvanized', grateBar, [0, t + 0.012, gz]);
+      b.add('galvanized', grateBar, [0, t + 0.012, -gz]);
+    }
+    b.add('steelDark', new THREE.BoxGeometry(0.84, 0.03, 0.04), [0, t + 0.012, 1.36]);
+    b.add('steelDark', new THREE.BoxGeometry(0.84, 0.03, 0.04), [0, t + 0.012, 2.14]);
+    b.add('steelDark', new THREE.BoxGeometry(0.84, 0.03, 0.04), [0, t + 0.012, -1.36]);
+    b.add('steelDark', new THREE.BoxGeometry(0.84, 0.03, 0.04), [0, t + 0.012, -2.14]);
+
+    // --- casing (conductor) rising from cellar
+    b.add('steelDark', sharedGeo('conductor', function () { return cyl(0.26, 0.27, 0.7, 20); }), [0, 0.05, 0]);
+    // casing head
+    b.add('steel', sharedGeo('casingHead', function () { return cyl(0.33, 0.36, 0.5, 24); }), [0, 0.55, 0]);
+    b.add('steel', sharedGeo('sideOutlet', function () { return cyl(0.06, 0.06, 0.3, 10); }), [0.42, 0.55, 0], [0, 0, HX]);
+    b.add('wheelRed', sharedGeo('sideValve', function () { return cyl(0.07, 0.07, 0.12, 10); }), [0.58, 0.55, 0], [0, 0, HX]);
+    // flanges
+    function fl(y, r, key) { b.add('steel', sharedGeo(key, function () { return cyl(r, r, 0.1, 28); }), [0, y, 0]); }
+    fl(0.86, 0.44, 'flCasing'); flangeStuds(b, 'studs', [0, 0.86, 0], 0.36, 12, 'y', 0.2);
+    // tubing head spool (BJ blue)
+    b.add('bjBlue', sharedGeo('tubingHead', function () { return cyl(0.27, 0.3, 0.46, 24); }), [0, 1.14, 0]);
+    fl(1.42, 0.38, 'flTubing'); flangeStuds(b, 'studs', [0, 1.42, 0], 0.31, 12, 'y', 0.2);
+
+    // --- lower master & upper master gate valves (BJ blue bodies) with bonnet + stem to -Z
+    function master(yc) {
+      b.add('steel', sharedGeo('mFl', function () { return cyl(0.34, 0.34, 0.09, 28); }), [0, yc - 0.36, 0]);
+      b.add('bjBlue', sharedGeo('masterBody', function () { return new THREE.BoxGeometry(0.46, 0.62, 0.5); }), [0, yc, 0]);
+      b.add('bjBlue', sharedGeo('masterRound', function () { return cyl(0.24, 0.24, 0.64, 20); }), [0, yc, 0]);
+      b.add('steel', sharedGeo('mFl', function () { return cyl(0.34, 0.34, 0.09, 28); }), [0, yc + 0.36, 0]);
+      flangeStuds(b, 'studs', [0, yc - 0.36, 0], 0.28, 8, 'y', 0.18);
+      flangeStuds(b, 'studs', [0, yc + 0.36, 0], 0.28, 8, 'y', 0.18);
+      b.add('steel', sharedGeo('bonnet', function () { return cyl(0.13, 0.19, 0.3, 16); }), [0, yc, -0.38], [HX, 0, 0]);
+      b.add('stainless', sharedGeo('stem', function () { return cyl(0.035, 0.035, 0.42, 10); }), [0, yc, -0.72], [HX, 0, 0]);
+      b.add('steelDark', sharedGeo('bearingCap', function () { return cyl(0.08, 0.08, 0.1, 12); }), [0, yc, -0.95], [HX, 0, 0]);
+    }
+    master(1.83);
+    master(2.62);
+
+    // --- flow cross / frac spool with 2 wing outlets (and capped +Z outlet)
+    b.add('steel', sharedGeo('crossBody', function () { return cyl(0.23, 0.23, 0.72, 24); }), [0, 3.36, 0]);
+    b.add('steel', sharedGeo('crossBlock', function () { return new THREE.BoxGeometry(0.5, 0.5, 0.5); }), [0, 3.36, 0]);
+    fl(3.03, 0.34, 'flCross');
+    fl(3.70, 0.34, 'flCross');
+
+    // wing valves: flow axis X, handwheel on top
+    function wing(side) {
+      var y = 3.36;
+      b.add('steel', sharedGeo('wingOutlet', function () { return cyl(0.11, 0.11, 0.36, 16); }), [side * 0.42, y, 0], [0, 0, HX]);
+      b.add('steel', sharedGeo('wingFl', function () { return cyl(0.22, 0.22, 0.07, 20); }), [side * 0.62, y, 0], [0, 0, HX]);
+      flangeStuds(b, 'studs', [side * 0.62, y, 0], 0.17, 8, 'x', 0.14);
+      b.add('bjBlue', sharedGeo('wingBody', function () { return new THREE.BoxGeometry(0.52, 0.4, 0.4); }), [side * 0.92, y, 0]);
+      b.add('steel', sharedGeo('wingFl', function () { return cyl(0.22, 0.22, 0.07, 20); }), [side * 1.22, y, 0], [0, 0, HX]);
+      flangeStuds(b, 'studs', [side * 1.22, y, 0], 0.17, 8, 'x', 0.14);
+      // 2" 1502 hammer union wing connection with bull plug
+      b.add('stainless', sharedGeo('wingEnd', function () { return cyl(0.09, 0.09, 0.2, 16); }), [side * 1.36, y, 0], [0, 0, HX]);
+      b.add('steelDark', sharedGeo('wingNut', function () { return cyl(0.14, 0.14, 0.12, 3); }), [side * 1.4, y, 0], [0, 0, HX]);
+      b.add('steelDark', sharedGeo('wingPlug', function () { return cyl(0.1, 0.08, 0.1, 8); }), [side * 1.52, y, 0], [0, 0, HX]);
+      // bonnet, stem
+      b.add('steel', sharedGeo('wingBonnet', function () { return cyl(0.11, 0.15, 0.22, 16); }), [side * 0.92, y + 0.3, 0]);
+      b.add('stainless', sharedGeo('wingStem', function () { return cyl(0.03, 0.03, 0.26, 10); }), [side * 0.92, y + 0.53, 0]);
+    }
+    wing(-1); wing(1);
+    // gauge on +Z side of the cross
+    b.add('stainless', sharedGeo('gaugeNeck', function () { return cyl(0.03, 0.03, 0.26, 8); }), [0, 3.36, 0.36], [HX, 0, 0]);
+    b.add('stainless', sharedGeo('gaugeBody', function () { return cyl(0.13, 0.13, 0.06, 20); }), [0, 3.36, 0.5], [HX, 0, 0]);
+
+    // --- goat head / frac head on top with 4 inlet ports (1502 connections)
+    b.add('bjBlueGloss', sharedGeo('goatHead', function () { return cyl(0.3, 0.3, 0.62, 24); }), [0, 4.06, 0]);
+    b.add('steel', sharedGeo('goatFl', function () { return cyl(0.34, 0.34, 0.09, 28); }), [0, 3.78, 0]);
+    b.add('steel', sharedGeo('goatFl', function () { return cyl(0.34, 0.34, 0.09, 28); }), [0, 4.35, 0]);
+    flangeStuds(b, 'studs', [0, 3.78, 0], 0.28, 8, 'y', 0.18);
+    flangeStuds(b, 'studs', [0, 4.35, 0], 0.28, 8, 'y', 0.18);
+    for (var p = 0; p < 4; p++) {
+      var a = p * Math.PI / 2 + Math.PI / 4;
+      var dx = Math.cos(a), dz = Math.sin(a);
+      // ports angled upward/outward: build along direction
+      var dir = new THREE.Vector3(dx * 0.8, 0.6, dz * 0.8).normalize();
+      var q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      function place(dist) { return new THREE.Matrix4().compose(new THREE.Vector3(dx * 0.25, 4.02, dz * 0.25).addScaledVector(dir, dist), q, new THREE.Vector3(1, 1, 1)); }
+      b.addM('steel', sharedGeo('portNeck', function () { return cyl(0.1, 0.12, 0.3, 14); }), place(0.12));
+      b.addM('stainless', sharedGeo('portUnion', function () { return cyl(0.15, 0.15, 0.14, 3); }), place(0.32));
+      b.addM('steelDark', sharedGeo('portPlug', function () { return cyl(0.1, 0.09, 0.12, 8); }), place(0.44));
+    }
+
+    // --- swab valve (BJ blue) + adapter + tree cap
+    b.add('bjBlue', sharedGeo('swabBody', function () { return new THREE.BoxGeometry(0.4, 0.52, 0.44); }), [0, 4.66, 0]);
+    b.add('steel', sharedGeo('swabFl', function () { return cyl(0.3, 0.3, 0.08, 24); }), [0, 4.43, 0]);
+    b.add('steel', sharedGeo('swabFl', function () { return cyl(0.3, 0.3, 0.08, 24); }), [0, 4.90, 0]);
+    b.add('steel', sharedGeo('bonnet', function () { return cyl(0.13, 0.19, 0.3, 16); }), [0, 4.66, -0.35], [HX, 0, 0]);
+    b.add('stainless', sharedGeo('stemS', function () { return cyl(0.035, 0.035, 0.36, 10); }), [0, 4.66, -0.66], [HX, 0, 0]);
+    b.add('steelDark', sharedGeo('bearingCap', function () { return cyl(0.08, 0.08, 0.1, 12); }), [0, 4.66, -0.86], [HX, 0, 0]);
+    b.add('stainless', sharedGeo('adapter', function () { return cyl(0.16, 0.18, 0.22, 20); }), [0, 5.05, 0]);
+    b.add('bjBlueGloss', sharedGeo('treeCap', function () { return cyl(0.21, 0.21, 0.24, 20); }), [0, 5.28, 0]);
+    b.add('bjBlueGloss', sharedGeo('treeCapTop', function () { return new THREE.SphereGeometry(0.21, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2); }), [0, 5.4, 0]);
+    // lifting eye on cap
+    b.add('steel', sharedGeo('liftEye', function () { return new THREE.TorusGeometry(0.06, 0.018, 6, 12); }), [0, 5.66, 0]);
+
+    // tag post beside cellar
+    b.add('galvanized', new THREE.BoxGeometry(0.04, 1.0, 0.04), [1.55, 0.5, 1.1]);
+    return b.build(true, true);
+  }
+
   function buildWellhead(e) {
     var root = new THREE.Group();
     root.name = e.id;
-    var S = MAT.steel;
+    if (!treeTemplate) treeTemplate = buildTreeTemplate();
+    root.add(treeTemplate.clone());
 
-    // cellar ring at grade (steel culvert ring), bottom sits at Y=0
-    var cellar = new THREE.Mesh(sharedGeo('cellar', function () {
-      return new THREE.CylinderGeometry(1.25, 1.25, 0.3, 32, 1, true);
-    }), MAT.steelDark);
-    cellar.position.y = 0.0; // ring extends 0.15 below and above? -> fix below
-    cellar.position.y = -0.0;
-    // use a ring that starts at grade: shift so bottom is at -0.25 (below grade) and top lip at +0.05
-    cellar.position.y = -0.10;
-    root.add(cellar);
-    var cellarLip = new THREE.Mesh(sharedGeo('cellarLip', function () { return new THREE.TorusGeometry(1.25, 0.05, 6, 32); }), MAT.steel);
-    cellarLip.rotation.x = Math.PI / 2; cellarLip.position.y = 0.05; root.add(cellarLip);
-    var cellarFloor = new THREE.Mesh(sharedGeo('cellarFloor', function () { return new THREE.CircleGeometry(1.24, 32); }), MAT.concrete);
-    cellarFloor.rotation.x = -Math.PI / 2; cellarFloor.position.y = -0.22; root.add(cellarFloor);
+    // cellar interior (dark) - not shadowed
+    var floor = new THREE.Mesh(sharedGeo('cellarFloor', function () { return new THREE.CircleGeometry(1.28, 32); }), MAT.epdm);
+    floor.rotation.x = -Math.PI / 2; floor.position.y = -0.8; root.add(floor);
+    var inner = new THREE.Mesh(sharedGeo('cellarInner', function () { return new THREE.CylinderGeometry(1.28, 1.28, 0.86, 32, 1, true); }),
+      new THREE.MeshStandardMaterial({ color: 0x3b3f44, roughness: 0.8, side: THREE.BackSide }));
+    inner.position.y = -0.38; root.add(inner);
 
-    // casing head / base flange
-    var casing = new THREE.Mesh(sharedGeo('casing', function () { return cyl(0.2, 0.22, 0.6, 20); }), S);
-    casing.position.y = 0.08; root.add(casing);
-    var baseFlange = new THREE.Mesh(sharedGeo('baseFlange', function () { return cyl(0.42, 0.42, 0.12, 24); }), S);
-    baseFlange.position.y = 0.36; root.add(baseFlange);
-    var head = new THREE.Mesh(sharedGeo('head', function () { return cyl(0.3, 0.34, 0.55, 20); }), S);
-    head.position.y = 0.69; root.add(head);
-
-    // vertical stack parts helper
-    function stack(y0, h, r, mat, key) {
-      var m = new THREE.Mesh(sharedGeo(key, function () { return cyl(r, r, h, 20); }), mat || S);
-      m.position.y = y0 + h / 2; root.add(m); return m;
-    }
-    function flange(y, r, key) {
-      var m = new THREE.Mesh(sharedGeo(key, function () { return cyl(r, r, 0.09, 24); }), S);
-      m.position.y = y; root.add(m); return m;
-    }
-
+    // handwheels (animated)
     var valves = {};
-    // --- lower master valve (vertical gate valve, handwheel on +X side? master wheels usually on side)
-    flange(1.0, 0.3, 'fl03');
-    var lmv = new THREE.Mesh(sharedGeo('masterBody', function () { return new THREE.BoxGeometry(0.42, 0.62, 0.42); }), S);
-    lmv.position.y = 1.36; root.add(lmv);
-    flange(1.72, 0.3, 'fl03');
-    // upper master valve
-    var umv = new THREE.Mesh(sharedGeo('masterBody', function () { return new THREE.BoxGeometry(0.42, 0.62, 0.42); }), S);
-    umv.position.y = 2.08; root.add(umv);
-    flange(2.44, 0.3, 'fl03');
-
-    // master valve handwheels: horizontal stem out to -Z side
-    function sideWheel(y, valveId, mat, radius) {
-      var bonnet = new THREE.Mesh(sharedGeo('bonnet', function () { return cyl(0.15, 0.2, 0.28, 16); }), S);
-      bonnet.rotation.x = Math.PI / 2; bonnet.position.set(0, y, -0.34); root.add(bonnet);
-      var stem = new THREE.Mesh(sharedGeo('stem', function () { return cyl(0.035, 0.035, 0.36, 10); }), MAT.stainless);
-      stem.rotation.x = Math.PI / 2; stem.position.set(0, y, -0.62); root.add(stem);
+    function sideWheel(y, z, valveId, mat, radius) {
       var wheel = makeHandwheel(radius, mat, valveId);
-      wheel.position.set(0, y, -0.82);
+      wheel.position.set(0, y, z);
       root.add(wheel);
       valves[valveId] = wheel;
     }
-    sideWheel(1.36, 'lowerMaster', MAT.wheelRed, 0.3);
-    sideWheel(2.08, 'upperMaster', MAT.wheelBlue, 0.3);
-
-    // frac head / goat head spool with two wing outlets
-    stack(2.49, 0.7, 0.22, S, 'fracHead');
-    flange(2.52, 0.3, 'fl03');
-    flange(3.16, 0.3, 'fl03');
-
-    // wing valves (left -X and right +X), flow axis along X, handwheels facing outward along X
-    function wing(side, valveId, mat) {
-      var y = 2.84;
-      var outlet = new THREE.Mesh(sharedGeo('wingOutlet', function () { return cyl(0.11, 0.11, 0.4, 16); }), S);
-      outlet.rotation.z = Math.PI / 2; outlet.position.set(side * 0.4, y, 0); root.add(outlet);
-      var fl1 = new THREE.Mesh(sharedGeo('wingFl', function () { return cyl(0.21, 0.21, 0.07, 20); }), S);
-      fl1.rotation.z = Math.PI / 2; fl1.position.set(side * 0.6, y, 0); root.add(fl1);
-      var body = new THREE.Mesh(sharedGeo('wingBody', function () { return new THREE.BoxGeometry(0.5, 0.38, 0.38); }), S);
-      body.position.set(side * 0.88, y, 0); root.add(body);
-      var fl2 = new THREE.Mesh(sharedGeo('wingFl', function () { return cyl(0.21, 0.21, 0.07, 20); }), S);
-      fl2.rotation.z = Math.PI / 2; fl2.position.set(side * 1.16, y, 0); root.add(fl2);
-      // 1502-style wing connection / bull plug end
-      var end = new THREE.Mesh(sharedGeo('wingEnd', function () { return cyl(0.1, 0.1, 0.22, 16); }), MAT.stainless);
-      end.rotation.z = Math.PI / 2; end.position.set(side * 1.3, y, 0); root.add(end);
-      var plug = new THREE.Mesh(sharedGeo('wingPlug', function () { return cyl(0.13, 0.11, 0.08, 6); }), MAT.steelDark);
-      plug.rotation.z = Math.PI / 2; plug.position.set(side * 1.44, y, 0); root.add(plug);
-      // bonnet + stem + handwheel on top of wing valve
-      var bonnet = new THREE.Mesh(sharedGeo('wingBonnet', function () { return cyl(0.12, 0.15, 0.22, 16); }), S);
-      bonnet.position.set(side * 0.88, y + 0.3, 0); root.add(bonnet);
-      var stem = new THREE.Mesh(sharedGeo('wingStem', function () { return cyl(0.03, 0.03, 0.25, 10); }), MAT.stainless);
-      stem.position.set(side * 0.88, y + 0.52, 0); root.add(stem);
-      var wheel = makeHandwheel(0.26, mat, valveId);
-      wheel.rotation.x = Math.PI / 2; // lie flat, axis vertical
-      wheel.position.set(side * 0.88, y + 0.66, 0);
+    sideWheel(1.83, -1.0, 'lowerMaster', MAT.wheelRed, 0.32);
+    sideWheel(2.62, -1.0, 'upperMaster', MAT.wheelBlue, 0.32);
+    sideWheel(4.66, -0.9, 'swab', MAT.wheelRed, 0.28);
+    [[-0.92, 'wingLeft', MAT.wheelRed], [0.92, 'wingRight', MAT.wheelBlue]].forEach(function (w) {
+      var wheel = makeHandwheel(0.27, w[2], w[1]);
+      wheel.rotation.x = Math.PI / 2;
+      wheel.position.set(w[0], 3.36 + 0.68, 0);
       root.add(wheel);
-      valves[valveId] = wheel;
-    }
-    wing(-1, 'wingLeft', MAT.wheelRed, 0);
-    wing(1, 'wingRight', MAT.wheelBlue, 0);
+      valves[w[1]] = wheel;
+    });
 
-    // swab valve + tree cap
-    var swab = new THREE.Mesh(sharedGeo('swabBody', function () { return new THREE.BoxGeometry(0.36, 0.5, 0.36); }), S);
-    swab.position.y = 3.45; root.add(swab);
-    flange(3.74, 0.28, 'fl028');
-    sideWheelTop();
-    function sideWheelTop() {
-      var y = 3.45;
-      var bonnet = new THREE.Mesh(sharedGeo('bonnet', function () { return cyl(0.15, 0.2, 0.28, 16); }), S);
-      bonnet.rotation.x = Math.PI / 2; bonnet.position.set(0, y, -0.31); root.add(bonnet);
-      var stem = new THREE.Mesh(sharedGeo('stemS', function () { return cyl(0.035, 0.035, 0.3, 10); }), MAT.stainless);
-      stem.rotation.x = Math.PI / 2; stem.position.set(0, y, -0.58); root.add(stem);
-      var wheel = makeHandwheel(0.28, MAT.wheelRed, 'swab');
-      wheel.position.set(0, y, -0.75);
-      root.add(wheel);
-      valves['swab'] = wheel;
-    }
-    var adapter = stack(3.79, 0.22, 0.17, S, 'adapter');
-    var cap = new THREE.Mesh(sharedGeo('treeCap', function () { return cyl(0.2, 0.2, 0.2, 20); }), MAT.bjBlue);
-    cap.position.y = 4.11; root.add(cap);
-    var capTop = new THREE.Mesh(sharedGeo('treeCapTop', function () { return new THREE.SphereGeometry(0.2, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2); }), MAT.bjBlue);
-    capTop.position.y = 4.21; root.add(capTop);
+    // gauge face decal
+    var gf = new THREE.Mesh(sharedGeo('gaugeFace', function () { return new THREE.CircleGeometry(0.115, 20); }),
+      new THREE.MeshStandardMaterial({ map: gaugeTexture(), roughness: 0.3, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    gf.position.set(0, 3.36, 0.532); root.add(gf);
 
-    // gauge flange on +Z of frac head
-    var gaugeNeck = new THREE.Mesh(sharedGeo('gaugeNeck', function () { return cyl(0.04, 0.04, 0.2, 8); }), MAT.stainless);
-    gaugeNeck.rotation.x = Math.PI / 2; gaugeNeck.position.set(0.0, 2.84, 0.3); root.add(gaugeNeck);
+    // well name tag plate (front, +Z)
+    var tag = new THREE.Mesh(sharedGeo('tagPlate', function () { return new THREE.PlaneGeometry(0.64, 0.16); }), decalMaterial(tagTexture(e.name), false));
+    tag.position.set(1.55, 1.05, 1.125);
+    tag.userData.ownMaterial = true;
+    root.add(tag);
+    var tagBack = new THREE.Mesh(sharedGeo('tagBoard', function () { return new THREE.BoxGeometry(0.66, 0.18, 0.015); }), MAT.white);
+    tagBack.position.set(1.55, 1.05, 1.115); root.add(tagBack);
 
-    // selection ring
-    var ring = new THREE.Mesh(sharedGeo('selRing', function () { return new THREE.RingGeometry(1.6, 1.85, 40); }), MAT.selectRing);
-    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; ring.visible = false; ring.name = 'selection_ring';
+    // selection ring (glowing, pulsing)
+    var ring = new THREE.Mesh(sharedGeo('selRing', function () { return new THREE.PlaneGeometry(5.2, 5.2); }), MAT.selectRing.clone());
+    ring.material.userData = {};
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.075; ring.visible = false; ring.name = 'selection_ring';
+    ring.userData.ownMaterial = true;
     root.add(ring);
+
+    // contact blob shadow fallback (only visible if shadow maps are off)
+    if (!SHADOWS) {
+      var blob = new THREE.Mesh(sharedGeo('blobGeo', function () { return new THREE.PlaneGeometry(6, 6); }), MAT.blob);
+      blob.rotation.x = -Math.PI / 2; blob.position.y = 0.07; root.add(blob);
+    }
 
     // label sprite
     var sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture(e.name), depthTest: true, transparent: true }));
-    sprite.scale.set(4.0, 1.0, 1);
-    sprite.position.set(0, 5.2, 0);
+    sprite.scale.set(2.3, 0.575, 1);
+    sprite.position.set(0, 6.6, 0);
     sprite.name = 'label';
     sprite.visible = labelsVisible;
     root.add(sprite);
@@ -973,6 +1945,7 @@
     root.userData.valves = valves;
     root.userData.ring = ring;
     root.userData.label = sprite;
+    root.userData.tag = tag;
     applyValveStates(root, e.state.valves);
     return root;
   }
@@ -984,7 +1957,6 @@
     Object.keys(valves).forEach(function (k) {
       var open = !!(states && states[k]);
       var wheel = valves[k];
-      // closed = 0°, open = rotated 90° (quarter visual of several turns)
       wheel.userData.targetSpin = open ? Math.PI * 1.5 : 0;
       if (wheel.userData.spin === undefined) { wheel.userData.spin = wheel.userData.targetSpin; wheel.rotation.z = wheel.userData.spin; }
       wheel.userData.open = open;
@@ -995,7 +1967,7 @@
     label: 'Well',
     category: 'wellheads',
     movable: true,
-    footprint: { length: 3.0, width: 3.0 },
+    footprint: { length: 3.6, width: 3.6 },
     defaultState: { valves: { lowerMaster: false, upperMaster: false, wingLeft: false, wingRight: false, swab: false } },
     build: buildWellhead,
     afterAdd: function (e) { updateLabel(e); }
@@ -1003,13 +1975,10 @@
 
   function updateLabel(e) {
     var sp = e.obj.userData.label;
-    if (!sp) return;
-    var old = sp.material.map;
-    sp.material.map = labelTexture(e.name);
-    sp.material.needsUpdate = true;
-    sp.visible = labelsVisible;
+    if (sp) { sp.material.map = labelTexture(e.name); sp.material.needsUpdate = true; sp.visible = labelsVisible; }
+    var tag = e.obj.userData.tag;
+    if (tag) { tag.material.map = tagTexture(e.name); tag.material.needsUpdate = true; }
   }
-
   // =====================================================================
   // 8. APP STATE
   // =====================================================================
@@ -1046,7 +2015,7 @@
     target: new THREE.Vector3(0, 0, 0),
     radius: 150, theta: 0.0, phi: 0.35,
     goal: null, // {target, radius, theta, phi}
-    minRadius: 3, maxRadius: 600, minPhi: 0.02, maxPhi: Math.PI / 2 - 0.05,
+    minRadius: 3, maxRadius: 1200, minPhi: 0.02, maxPhi: Math.PI / 2 - 0.05,
     apply: function () {
       var sp = Math.sin(this.phi), cp = Math.cos(this.phi);
       camera.position.set(
@@ -1079,8 +2048,8 @@
     clamp: function () {
       this.phi = Math.max(this.minPhi, Math.min(this.maxPhi, this.phi));
       this.radius = Math.max(this.minRadius, Math.min(this.maxRadius, this.radius));
-      this.target.x = Math.max(-250, Math.min(250, this.target.x));
-      this.target.z = Math.max(-250, Math.min(250, this.target.z));
+      this.target.x = Math.max(-450, Math.min(450, this.target.x));
+      this.target.z = Math.max(-450, Math.min(450, this.target.z));
       this.target.y = Math.max(0, Math.min(30, this.target.y));
     },
     rotate: function (dx, dy) {
@@ -1108,29 +2077,29 @@
     }
   };
 
-  function fitOverheadRadius() {
+  function fitRadius(needW, needH) {
     var vfov = THREE.MathUtils.degToRad(camera.fov);
     var aspect = camera.aspect;
-    var needH = 120, needW = 160;
     var rH = (needH / 2) / Math.tan(vfov / 2);
     var rW = (needW / 2) / (Math.tan(vfov / 2) * aspect);
-    return Math.max(rH, rW) * 1.08;
+    return Math.max(rH, rW) * 1.06;
   }
+  function fitOverheadRadius() { return fitRadius(LEASE.pad.width + 70, LEASE.pad.depth + 110); }
 
   function preset(name) {
     var e;
     if (name === 'overhead') {
-      controls.flyTo(new THREE.Vector3(0, 0, 12), fitOverheadRadius(), 0, 0.025);
+      controls.flyTo(new THREE.Vector3(0, 0, 22), fitOverheadRadius(), 0, 0.025);
     } else if (name === 'entrance') {
-      controls.flyTo(new THREE.Vector3(0, 1, 30), 95, 0, 1.32);
+      controls.flyTo(new THREE.Vector3(0, 1.5, 70), 135, 0, 1.36);
     } else if (name === 'corner') {
-      controls.flyTo(new THREE.Vector3(0, 0, 0), 165, Math.PI * 0.78, 0.95);
+      controls.flyTo(new THREE.Vector3(0, 0, -10), 290, Math.PI * 0.8, 1.24);
     } else if (name === 'wellhead') {
       e = selected() || wells()[0];
       if (!e) { toast('No wellheads yet. Tap "+ Add Wellhead" first.'); return; }
       setSelected(e.id);
       var ry = THREE.MathUtils.degToRad(e.rotationY);
-      controls.flyTo(new THREE.Vector3(e.position[0], 2.2, e.position[2]), 11, ry + Math.PI * 0.85, 1.25);
+      controls.flyTo(new THREE.Vector3(e.position[0], 2.7, e.position[2]), 12.5, ry + Math.PI * 0.15, 1.22);
     }
   }
 
@@ -1184,7 +2153,7 @@
   // default placement suggestion: next free 10 m slot along a row
   function suggestSpot() {
     var ws = wells();
-    if (!ws.length) return [0, -10];
+    if (!ws.length) { var rp = rowPositions(); return [rp[0][0], rp[0][1]]; }
     var last = ws[ws.length - 1];
     var x = last.position[0] + LEASE.wellSpacing, z = last.position[2];
     if (x > PAD_HX - 4) { x = ws[0].position[0]; z = z + LEASE.wellSpacing; }
@@ -1359,10 +2328,33 @@
   }
 
   $('btn-add').addEventListener('click', function () { setPlacing(!state.placing); });
+  function rowPositions() {
+    var n = LEASE.wellRow.count, sp = LEASE.wellSpacing, out = [];
+    for (var i = 0; i < n; i++) out.push([Math.round((i - (n - 1) / 2) * sp * 1000) / 1000, LEASE.wellRow.z]);
+    return out;
+  }
+  function layoutRow14(force) {
+    if (wells().length && !force) {
+      if (!window.confirm('Replace the current wellheads with a 14-well row?')) return 0;
+    }
+    setSelected(null);
+    setPlacing(false);
+    Registry.clearMovable();
+    rowPositions().forEach(function (p, i) {
+      Registry.add('wellhead', { name: 'Well ' + (i + 1) + 'H', position: [p[0], 0, p[1]], rotationY: 0 });
+    });
+    updateStatus(); scheduleSave();
+    return wells().length;
+  }
+  $('btn-row14').addEventListener('click', function () {
+    var n = layoutRow14(false);
+    if (n) { preset('overhead'); toast('Laid out ' + n + ' wellheads in a row at ' + LEASE.wellSpacing + ' m (25 ft) spacing'); }
+  });
+
   $('btn-snap').addEventListener('click', function () {
     state.snap = !state.snap;
     this.classList.toggle('on', state.snap);
-    this.textContent = 'Snap 10 m: ' + (state.snap ? 'ON' : 'OFF');
+    this.textContent = 'Snap 7.6 m: ' + (state.snap ? 'ON' : 'OFF');
     gridHelper.visible = state.snap;
     scheduleSave();
   });
@@ -1452,8 +2444,8 @@
         id: e.id, type: e.type, category: def.category, name: e.name, movable: !!def.movable,
         position: { x: r3(e.position[0]), y: 0, z: r3(e.position[2]) },
         rotationDeg: { x: 0, y: r3(e.rotationY), z: 0 },
-        dimensions: def.footprint ? { footprintLength: def.footprint.length, footprintWidth: def.footprint.width, height: e.type === 'wellhead' ? 4.41 : undefined } : undefined,
-        colors: e.type === 'wellhead' ? { steel: COLORS.brushedSteel, treeCap: COLORS.bjBlue, handwheels: [COLORS.handwheelRed, COLORS.handwheelBlue], cellar: '#4b5159' } : undefined,
+        dimensions: def.footprint ? { footprintLength: def.footprint.length, footprintWidth: def.footprint.width, height: e.type === 'wellhead' ? 5.72 : undefined } : undefined,
+        colors: e.type === 'wellhead' ? { steel: COLORS.brushedSteel, treeCap: COLORS.bjBlue, handwheels: [COLORS.handwheelRed, COLORS.handwheelBlue], cellar: COLORS.corrugatedSteel, cellarMats: COLORS.plywood, valveBodies: COLORS.bjBlue } : undefined,
         state: JSON.parse(JSON.stringify(e.state))
       };
       objs.push(o);
@@ -1461,7 +2453,7 @@
     return {
       format: 'bj-frac-lease-map',
       version: '1.0',
-      generator: 'lease_map.html (Phase 1)',
+      generator: 'lease_map.html (Phase 1, round 2)',
       exportedAt: new Date().toISOString(),
       units: { length: 'meter', angle: 'degree', scale: '1:1 (1 unit = 1 meter)' },
       coordinateSystem: { up: '+Y', east: '+X', south: '+Z', origin: 'lease pad center', gradeY: 0.0,
@@ -1471,8 +2463,12 @@
         name: LEASE.name,
         pad: { width: LEASE.pad.width, depth: LEASE.pad.depth, center: { x: 0, y: 0, z: 0 }, surfaceY: 0.0,
           bounds: { minX: -PAD_HX, maxX: PAD_HX, minZ: -PAD_HZ, maxZ: PAD_HZ } },
+        padImperial: { widthFt: Math.round(LEASE.pad.width * 3.28084 * 10) / 10, depthFt: Math.round(LEASE.pad.depth * 3.28084 * 10) / 10,
+          acres: Math.round(LEASE.pad.width * LEASE.pad.depth / 4046.856 * 100) / 100 },
+        designWellCount: 14,
         entrance: { x: LEASE.entrance.x, z: LEASE.entrance.z, roadWidth: LEASE.leaseRoad.width },
-        wellSpacing: LEASE.wellSpacing
+        wellSpacing: LEASE.wellSpacing,
+        suggestedWellRow: { count: LEASE.wellRow.count, z: LEASE.wellRow.z, spacing: LEASE.wellSpacing }
       },
       colors: COLORS,
       settings: { snap: state.snap, labels: labelsVisible },
@@ -1582,7 +2578,7 @@
   }
   function syncToggles() {
     $('btn-snap').classList.toggle('on', state.snap);
-    $('btn-snap').textContent = 'Snap 10 m: ' + (state.snap ? 'ON' : 'OFF');
+    $('btn-snap').textContent = 'Snap 7.6 m: ' + (state.snap ? 'ON' : 'OFF');
     gridHelper.visible = state.snap;
     $('btn-labels').classList.toggle('on', labelsVisible);
     $('btn-labels').textContent = 'Labels: ' + (labelsVisible ? 'ON' : 'OFF');
@@ -1621,13 +2617,40 @@
   var restored = loadSaved();
   updateStatus();
   // start on overhead preset instantly
-  controls.target.set(0, 0, 12);
+  controls.target.set(0, 0, 22);
   controls.radius = fitOverheadRadius();
   controls.theta = 0; controls.phi = 0.025;
   controls.apply();
 
   var clock = new THREE.Clock();
   var valveSpinning = [];
+  function updateShadowCamera() {
+    if (!SHADOWS) return;
+    var t = controls.target;
+    var ext = Math.max(22, Math.min(175, controls.radius * 0.8));
+    var c = sun.shadow.camera;
+    if (Math.abs(c.right - ext) > 0.5) {
+      c.left = -ext; c.right = ext; c.top = ext; c.bottom = -ext;
+      c.updateProjectionMatrix();
+    }
+    sun.target.position.copy(t);
+    sun.position.copy(t).addScaledVector(SUN_DIR, 380);
+    sun.target.updateMatrixWorld();
+  }
+  var elapsed = 0;
+  function animateSelection(dt) {
+    elapsed += dt;
+    var e = selected();
+    if (e && e.obj.userData.ring) {
+      var r = e.obj.userData.ring;
+      var p = 0.5 + 0.5 * Math.sin(elapsed * 3.2);
+      r.material.opacity = 0.55 + 0.45 * p;
+      var s = 1 + 0.06 * p;
+      r.scale.set(s, s, 1);
+    }
+    if (windsock) { windsock.rotation.y = 0.6 + Math.sin(elapsed * 0.7) * 0.25; windsock.rotation.z = Math.sin(elapsed * 2.3) * 0.04; }
+  }
+
   function animateValves(dt) {
     var k = 1 - Math.exp(-dt * 8);
     wells().forEach(function (w) {
@@ -1643,6 +2666,21 @@
     });
   }
 
+  // keep well labels readable but never huge on screen when the camera is close (phones)
+  var _lv = new THREE.Vector3();
+  function updateLabelSizes() {
+    var H = window.innerHeight, W = window.innerWidth;
+    var maxPx = Math.min(170, Math.max(100, Math.min(W, H) * 0.27));
+    var k = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    wells().forEach(function (w) {
+      var sp = w.obj.userData.label; if (!sp) return;
+      sp.getWorldPosition(_lv);
+      var d = _lv.distanceTo(camera.position);
+      var s = Math.min(2.3, maxPx * k * d / H);
+      sp.scale.set(s, s * 0.25, 1);
+    });
+  }
+
   var firstFrame = true;
   function animate() {
     requestAnimationFrame(animate);
@@ -1650,13 +2688,17 @@
     controls.update(dt);
     controls.apply();
     animateValves(dt);
+    animateSelection(dt);
+    updateShadowCamera();
+    updateLabelSizes();
     renderer.render(scene, camera);
     if (firstFrame) {
       firstFrame = false;
       window.__lease3dReady = true;
       glCanvas.classList.remove('hidden');
       fallback2d.style.display = 'none';
-      var ln = document.getElementById('loading-note'); if (ln) ln.style.display = 'none';
+      loader.classList.add('done');
+      setTimeout(function () { loader.style.display = 'none'; }, 700);
       if (restored && wells().length) toast('Restored saved layout (' + wells().length + ' wells)');
     }
   }
@@ -1676,6 +2718,9 @@
     exportData: buildExport,
     importData: importLayout,
     save: saveNow,
+    layoutRow14: function () { return layoutRow14(true); },
+    rowPositions: rowPositions,
+    renderer: renderer,
     // phase hooks: later phases register unit types and call registry.add('pump_trailer', {...}) etc.
     groundHeightAt: function (x, z) { return 0; },
     isOnPad: onPad
