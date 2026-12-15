@@ -1674,6 +1674,7 @@
     clumps.forEach(function (b, k) { gi.setMatrixAt(k, xform([b[0], -0.07, b[1]], [0, b[3], 0], b[2])); });
     staticRoot.add(gi);
     window.__treeCounts = { conifers: conifers.length, aspens: aspens.length };
+    window.__treeline = { coniferMesh: ci, aspenMesh: ai, conifers: conifers, aspens: aspens };
     window.__treeColliders = conifers.map(function (t) { return [t[0], t[1], 0.28 * t[2] + 0.1]; })
       .concat(aspens.map(function (t) { return [t[0], t[1], 0.2 * t[2] + 0.1]; }));
   })();
@@ -3523,7 +3524,171 @@
   window.addEventListener('orientationchange', function () { setTimeout(onResize, 250); });
   onResize();
 
+
+  // =====================================================================
+  // REALISTIC FIR / PINE TREES around the outside of the berm + fence (Poly Haven, CC0)
+  // fir_tree_01.glb, fir_sapling.glb, pine_tree_01.glb sit next to this file. If they fail to
+  // load, nothing changes: the existing procedural trees stay as they are.
+  // =====================================================================
+  var firState = { status: 'loading', trees: [], counts: {}, removedTreeline: 0, meshes: [] };
+  var firRoot = new THREE.Group(); firRoot.name = 'realistic_firs'; scene.add(firRoot);
+  (function planFirs() {
+    var rnd = seeded(9157);
+    var FX = PAD_HX + BERM_OUT + 1.2, FZ = PAD_HZ + BERM_OUT + 1.2;   // fence lines: 130.2 / 100.2
+    var placed = [];
+    var props = [[12.5, 115, 3.0], [17, 113.5, 1.5], [24, 118, 4.6], [-13, 119, 1.0]]; // sign, porta-johns, trailer, windsock
+    function ok(x, z, kind) {
+      // outside the fence by a margin (canopy ~3 m radius)
+      var dx = Math.abs(x) - FX, dz = Math.abs(z) - FZ;
+      if (Math.max(dx, dz) < (kind === 'sapling' ? 2.2 : 3.6)) return false;
+      // on the gravel? (pad + skirt + berm + entrance road)
+      if (Math.abs(x) < PAD_HX + BERM_OUT + 0.5 && Math.abs(z) < PAD_HZ + BERM_OUT + 0.5) return false;
+      // entrance road, gate and county-road approach kept clear
+      if (z > PAD_HZ - 2 && Math.abs(x) < LEASE.leaseRoad.width / 2 + 11) return false;
+      if (Math.abs(z - LEASE.countyRoad.zCenter) < LEASE.countyRoad.width / 2 + 8) return false;
+      for (var i = 0; i < props.length; i++) if (Math.hypot(x - props[i][0], z - props[i][1]) < props[i][2] + 3.5) return false;
+      for (var k = 0; k < placed.length; k++) {
+        var minD = (kind === 'sapling' || placed[k].kind === 'sapling') ? 4.2 : 6.5;
+        if (Math.hypot(x - placed[k].x, z - placed[k].z) < minD) return false;
+      }
+      return true;
+    }
+    function attempt(kind, x, z) {
+      if (!ok(x, z, kind)) return false;
+      var h;
+      if (kind === 'sapling') h = 4.0 + rnd() * 2.5; else h = 10.5 + rnd() * 4.3;
+      placed.push({ kind: kind, x: x, z: z, h: h, rot: rnd() * Math.PI * 2 });
+      return true;
+    }
+    // walk the perimeter: north, west, east, south (south split by the entrance road)
+    var sides = [
+      { ax: 'x', fixed: -1, a0: -FX, a1: FX },
+      { ax: 'z', fixed: -1, a0: -FZ, a1: FZ, sx: -1 },
+      { ax: 'z', fixed: 1, a0: -FZ, a1: FZ, sx: 1 },
+      { ax: 'x', fixed: 1, a0: -FX, a1: FX }
+    ];
+    var plan = [];
+    sides.forEach(function (s) {
+      var len = s.a1 - s.a0, n = Math.round(len / (s.ax === 'x' ? 33 : 36));
+      for (var i = 0; i < n; i++) {
+        var a = s.a0 + (i + 0.5 + (rnd() - 0.5) * 0.6) * (len / n);
+        var d = 4.6 + rnd() * 5.0;
+        var x, z;
+        if (s.ax === 'x') { x = a; z = s.fixed * (FZ + d); }
+        else { z = a; x = s.sx * (FX + d); }
+        var r = rnd();
+        plan.push([r < 0.2 ? 'pine' : 'fir', x, z]);
+      }
+    });
+    plan.forEach(function (p) { attempt(p[0], p[1], p[2]); });
+    // saplings tucked between the big trees, a bit closer to the fence
+    var tries = 0, sap = 0;
+    while (sap < 8 && tries < 400) {
+      tries++;
+      var side = Math.floor(rnd() * 4), x, z, d = 2.8 + rnd() * 6.5;
+      if (side === 0) { x = (rnd() * 2 - 1) * (FX + 6); z = -(FZ + d); }
+      else if (side === 1) { x = (rnd() * 2 - 1) * (FX + 6); z = FZ + d; }
+      else if (side === 2) { x = -(FX + d); z = (rnd() * 2 - 1) * (FZ + 6); }
+      else { x = FX + d; z = (rnd() * 2 - 1) * (FZ + 6); }
+      if (attempt('sapling', x, z)) sap++;
+    }
+    firState.trees = placed;
+  })();
+
+  function firAssetFor(kind) { return kind === 'sapling' ? 'fir_sapling.glb' : (kind === 'pine' ? 'pine_tree_01.glb' : 'fir_tree_01.glb'); }
+
+  function buildFirInstances(assets) {
+    var byKind = { fir: [], pine: [], sapling: [] };
+    firState.trees.forEach(function (t) { if (assets[firAssetFor(t.kind)]) byKind[t.kind].push(t); });
+    var counts = { fir: 0, pine: 0, sapling: 0 };
+    Object.keys(byKind).forEach(function (kind) {
+      var list = byKind[kind]; if (!list.length) return;
+      var gltf = assets[firAssetFor(kind)];
+      gltf.scene.updateMatrixWorld(true);
+      var box = new THREE.Box3().setFromObject(gltf.scene);
+      var modelH = box.max.y - Math.min(0, box.min.y);
+      var prims = [];
+      gltf.scene.traverse(function (o) { if (o.isMesh) prims.push(o); });
+      var mats = [];
+      list.forEach(function (t) {
+        var s = t.h / modelH;
+        var gy = groundHeightAt(t.x, t.z);
+        mats.push(new THREE.Matrix4().compose(new THREE.Vector3(t.x, gy - Math.min(0, box.min.y) * s - 0.03, t.z),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, t.rot, 0)), new THREE.Vector3(s, s, s)));
+        t.scale = s; t.groundY = gy;
+      });
+      prims.forEach(function (src) {
+        var m = Array.isArray(src.material) ? src.material[0] : src.material;
+        var foliage = m.alphaTest > 0 || m.transparent || /twig/i.test(m.name);
+        // baked impostor crowns already carry their lighting: draw them unlit so they keep the scan's colour
+        var mat = /impostor/i.test(m.name) ? new THREE.MeshBasicMaterial({ map: m.map || null, side: THREE.DoubleSide })
+          : new THREE.MeshStandardMaterial({ map: m.map || null, color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
+          roughness: 0.9, metalness: 0.0, side: THREE.DoubleSide });
+        if (foliage) { mat.alphaTest = 0.5; mat.transparent = false; mat.depthWrite = true; }
+        if (mat.map) { mat.map.encoding = THREE.sRGBEncoding; mat.map.anisotropy = Math.min(4, MAX_ANISO); }
+        var im = new THREE.InstancedMesh(src.geometry, mat, list.length);
+        var local = src.matrixWorld;
+        list.forEach(function (t, i) { im.setMatrixAt(i, new THREE.Matrix4().multiplyMatrices(mats[i], local)); });
+        im.instanceMatrix.needsUpdate = true;
+        im.castShadow = false; im.receiveShadow = false;
+        im.frustumCulled = false;
+        im.name = 'fir_' + kind + '_' + m.name;
+        firRoot.add(im); firState.meshes.push(im);
+      });
+      counts[kind] = list.length;
+    });
+    firState.counts = counts;
+    // trunk collision circles for roaming
+    firState.trees.forEach(function (t) {
+      if (!assets[firAssetFor(t.kind)]) return;
+      staticColliders.push({ kind: 'circle', x: t.x, z: t.z, r: t.kind === 'sapling' ? 0.18 : 0.38 });
+    });
+    // drop procedural treeline trees that would overlap the new band (scale to zero + drop collider)
+    var tl = window.__treeline;
+    if (tl) {
+      var zero = new THREE.Matrix4().makeScale(0, 0, 0), mm = new THREE.Matrix4();
+      [['conifers', tl.coniferMesh, tl.conifers, 3.2], ['aspens', tl.aspenMesh, tl.aspens, 2.6]].forEach(function (grp) {
+        grp[2].forEach(function (t, k) {
+          var crown = grp[3] * t[2];
+          for (var i = 0; i < firState.trees.length; i++) {
+            var f = firState.trees[i];
+            if (!assets[firAssetFor(f.kind)]) continue;
+            var fr = f.kind === 'sapling' ? 2.2 : 3.4 * (f.h / 13);
+            fr += 4.0; // also clear procedural trees standing right beside the new ones
+            if (Math.hypot(t[0] - f.x, t[1] - f.z) < crown + fr + 0.5) {
+              grp[1].setMatrixAt(k, zero); grp[1].instanceMatrix.needsUpdate = true;
+              firState.removedTreeline++;
+              for (var c = staticColliders.length - 1; c >= 0; c--) {
+                var sc = staticColliders[c];
+                if (sc.kind === 'circle' && Math.abs(sc.x - t[0]) < 1e-6 && Math.abs(sc.z - t[1]) < 1e-6) staticColliders.splice(c, 1);
+              }
+              break;
+            }
+          }
+        });
+      });
+    }
+    firState.status = 'ready';
+  }
+
+  function loadFirAssets() {
+    ensureGLTFLoader(function () {
+      if (typeof THREE.GLTFLoader !== 'function') { firState.status = 'fallback'; return; }
+      var names = ['fir_tree_01.glb', 'fir_sapling.glb', 'pine_tree_01.glb'], assets = {}, left = names.length;
+      var loader = new THREE.GLTFLoader();
+      names.forEach(function (n) {
+        var fin = function (g) { if (g) assets[n] = g; if (--left === 0) done(); };
+        try { loader.load(n, function (g) { fin(g); }, undefined, function () { fin(null); }); } catch (e) { fin(null); }
+      });
+      function done() {
+        if (!assets['fir_tree_01.glb'] && !assets['fir_sapling.glb'] && !assets['pine_tree_01.glb']) { firState.status = 'fallback'; return; }
+        try { buildFirInstances(assets); } catch (e) { firState.status = 'error'; firState.error = String(e); }
+      }
+    });
+  }
+
   loadWorkerAsset();
+  loadFirAssets();
   var restored = loadSaved();
   ensureTestPickup();
   updateStatus();
@@ -3649,7 +3814,9 @@
     enterVehicle: enterVehicle,
     exitVehicle: exitVehicle,
     workerAsset: workerAsset,
-    isOnPad: onPad
+    isOnPad: onPad,
+    firs: firState,
+    firColliders: staticColliders
   };
 })();
 </script>
