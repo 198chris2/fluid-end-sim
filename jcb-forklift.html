@@ -3922,7 +3922,7 @@ function localToWorld(lx,lz,out){
 var _p={x:0,z:0};
 function forkState(){
   var tilt=-sim.mastTiltDeg*Math.PI/180; // positive tilt back raises tips
-  var top=forkInfo.baseTopY+sim.liftHeight;
+  var top=forkInfo.baseTopY+sim.liftHeight*(forkInfo.liftScale||1);
   return {tilt:tilt,top:top};
 }
 // ground / deck height under a point
@@ -3947,7 +3947,7 @@ function supportUnder(idx){
     var oz=Math.min(b.z+hb.hz,o.z+ho.hz)-Math.max(b.z-hb.hz,o.z-ho.hz);
     if(ox>0.25&&oz>0.25){
       var top=o.y+PAL.totalH;
-      if(top<=b.y+0.05&&top>best)best=top;
+      if(o.y<=b.y+0.06&&top>best)best=top;
     }
   }
   return best;
@@ -4087,9 +4087,11 @@ function tryPickupNow(src){
   }
   if(i>=0){
     // forks low enough to be under the deck
-    if(sim.liftHeight>0.25)setLift(0.05);
+    var sc=forkInfo.liftScale||1;
+    var wantTop=sim.boxes[i].y+PAL.runnerH*0.6;
+    if(forkState().top>wantTop+0.05||forkState().top<sim.boxes[i].y-0.02)setLift((wantTop-forkInfo.baseTopY)/sc);
     pickUp(i);
-    if(sim.liftHeight<0.45)setLift(0.55);
+    if(forkState().top<sim.boxes[i].y+0.45)setLift(sim.liftHeight+0.5/sc);
     return true;
   }
   return false;
@@ -4185,6 +4187,7 @@ function toggleLiftDrop(){
 }
 var pendingDrop=false;
 
+var lastLiftForDrop=null;
 function updateCrates(dt){
   var fs=forkState();
   for(var i=0;i<sim.boxes.length;i++){
@@ -4204,16 +4207,24 @@ function updateCrates(dt){
       }
     }
     if(b.carried){
-      var lat=b.carryLat+(sim.sideShift-b.relSide);
-      var w=localToWorld(lat,b.carryLon,{x:0,z:0});
+      b.relHead=Math.round(b.relHead/(Math.PI/2))*(Math.PI/2);
+      var quarter=Math.abs(Math.sin(b.relHead))>0.5;
+      var halfDepth=quarter?PAL.halfX:PAL.halfZ;
+      var lat=sim.sideShift;
+      var lon=Math.max((forkInfo.heelZ+forkInfo.tipZ)/2,(forkInfo.heelZ+0.10)+halfDepth+0.03);
+      var w=localToWorld(lat,lon,{x:0,z:0});
       b.x=w.x;b.z=w.z;
       b.heading=sim.heading+b.relHead;
       var rise=sim.liftHeight-b.carryLift;
-      var forkTopNow=forkInfo.baseTopY+sim.liftHeight;
-      b.y=b.carryBase+rise;
+      var forkTopNow=forkState().top;
+      b.y=forkTopNow; // pallet bottom rests on the tine top surface
       var sup=supportUnder(i);
       // lowering onto a support releases the crate
-      if(b.y<=sup+0.002&&rise< -0.005){b.y=sup;setDown(i);continue;}
+      // at minimum lift the tine top (pallet bottom) still sits ~0.1 m above the ground, so allow that margin there
+      var atMin=sim.liftHeight<=LIFT_MIN+0.001;
+      var tol=atMin?0.14:0.03;
+      var loweringNow=lastLiftForDrop!==null&&sim.liftHeight<lastLiftForDrop-1e-4;
+      if(b.y<=sup+tol&&(loweringNow||rise< -0.005||(pendingDrop&&atMin))){b.y=sup;pendingDrop=false;setDown(i);continue;}
       if(pendingDrop&&b.y<=sup+0.03){b.y=sup;pendingDrop=false;setDown(i);continue;}
       if(b.y<sup)b.y=sup;
     }
@@ -4225,6 +4236,7 @@ function updateCrates(dt){
     }
   }
   liftRequested=false;
+  lastLiftForDrop=sim.liftHeight;
   var ci=sim.carryingIndex;
   var ls=$('loadstatus');
   if(ci>=0){ls.textContent='CARRYING: '+sim.boxes[ci].id+' · LIFT '+sim.liftHeight.toFixed(2)+' m';ls.classList.add('carry');ls.classList.remove('ready');}
@@ -4514,7 +4526,7 @@ function init3D(){
     var fbb=new THREE.Box3().setFromObject(fb1);
     var fbb2=new THREE.Box3().setFromObject(fb2);
     forkInfo.heelZ=fbb.min.z;forkInfo.tipZ=fbb.max.z;
-    forkInfo.baseTopY=fbb.max.y;
+    forkInfo.baseTopY=fbb.max.y-sim.liftHeight*MS;forkInfo.liftScale=MS;
     forkInfo.bladeX=[(fbb.min.x+fbb.max.x)/2,(fbb2.min.x+fbb2.max.x)/2];
     FORK.thick=fbb.max.y-fbb.min.y;
     mastTilt.userData.pivotZ=0;
