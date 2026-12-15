@@ -79,6 +79,10 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 #knob{position:absolute;left:40px;top:40px;width:60px;height:60px;border-radius:50%;background:rgba(242,194,48,.85);border:2px solid #fff;pointer-events:none}
 .btn{position:fixed;z-index:20;border:2px solid rgba(255,255,255,.7);border-radius:14px;background:rgba(21,73,159,.85);color:#fff;font-size:15px;font-weight:700;touch-action:none;display:flex;align-items:center;justify-content:center;padding:0}
 .btn.on,.btn.held{background:rgba(242,194,48,.95);color:#111}
+.gear-btn{right:calc(148px + env(safe-area-inset-right));width:74px;height:64px;font-size:12px;background:rgba(30,41,59,.85)}
+#btn-gear-up{bottom:calc(96px + env(safe-area-inset-bottom))}
+#btn-gear-down{bottom:calc(22px + env(safe-area-inset-bottom))}
+@media (max-height:480px){.gear-btn{height:54px;width:68px;right:calc(146px + env(safe-area-inset-right))}#btn-gear-up{bottom:calc(78px + env(safe-area-inset-bottom))}}
 #btn-lift{right:calc(18px + env(safe-area-inset-right));bottom:calc(96px + env(safe-area-inset-bottom));width:120px;height:64px}
 #btn-drop{right:calc(18px + env(safe-area-inset-right));bottom:calc(22px + env(safe-area-inset-bottom));width:120px;height:64px}
 @media (max-height:480px){#joy{width:120px;height:120px}#knob{left:32px;top:32px;width:56px;height:56px}#btn-lift{bottom:calc(78px + env(safe-area-inset-bottom));height:54px}#btn-drop{height:54px}}
@@ -154,6 +158,8 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 
 <div id="joy"><div id="knob"></div></div>
 
+<div class="btn gear-btn" id="btn-gear-up">GEAR &#9650;</div>
+<div class="btn gear-btn" id="btn-gear-down">GEAR &#9660;</div>
 <div class="btn" id="btn-lift">&#9650; LIFT</div>
 <div class="btn" id="btn-drop">&#9660; DROP</div>
 
@@ -3815,7 +3821,7 @@ var sim={
   liftHeight:0.02,mastTiltDeg:0,sideShift:0,forkSpread:0.58,
   cabDoorOpen:false,doorAngle:0,
   cameraMode:'hero',use2DMode:true,webglReady:false,
-  livery:'yellow',carryingIndex:-1,
+  livery:'yellow',carryingIndex:-1,gear:1,
   boxes:[
     {id:'CRATE-01',x:0.0,y:0,z:6.0,heading:0,carried:false,support:-1},
     {id:'CRATE-02',x:-3.0,y:0,z:7.2,heading:0,carried:false,support:-1},
@@ -3873,6 +3879,7 @@ var joy={x:0,y:0};
 })();
 var MAX_STEER=42*Math.PI/180;
 // driving feel
+var GEAR_SPEEDS=[0.8,1.4,2.0,2.8], GEAR_ACC=[1.6,1.3,1.1,1.0];
 var JOY_DEADZONE=0.12, TOP_FWD=2.4, TOP_REV=1.3, DRIVE_ACC=1.6, DRIVE_BRAKE=5.0, DRIVE_BRAKE_FAST=6.5;
 var STEER_EASE=4.0, STEER_RECENTER=6.0, PRECISION_FACTOR=0.45;
 function joyCurve(v){
@@ -3880,6 +3887,10 @@ function joyCurve(v){
   if(a<=JOY_DEADZONE)return 0;
   var t=Math.min(1,(a-JOY_DEADZONE)/(1-JOY_DEADZONE));
   return (v<0?-1:1)*t*t;
+}
+function shiftGear(d){
+  sim.gear=Math.max(1,Math.min(4,sim.gear+d));
+  showToast('Gear '+sim.gear+' · top '+GEAR_SPEEDS[sim.gear-1].toFixed(1)+' m/s');
 }
 function precisionMode(){
   if(sim.carryingIndex>=0)return true;
@@ -3953,9 +3964,17 @@ function boxHalfExtents(b){ // axis aligned extents in world for overlap (approx
   var rot=Math.abs(Math.sin(b.heading))>0.5;
   return rot?{hx:PAL.halfZ,hz:PAL.halfX}:{hx:PAL.halfX,hz:PAL.halfZ};
 }
+function deckOverlapSupport(b){
+  // crate centre just off the deck but footprint mostly over it, while held above the deck: count the deck
+  var ox=Math.min(b.x+PAL.halfX,TRAILER.x+TRAILER.halfX)-Math.max(b.x-PAL.halfX,TRAILER.x-TRAILER.halfX);
+  var oz=Math.min(b.z+PAL.halfZ,TRAILER.z+TRAILER.halfZ)-Math.max(b.z-PAL.halfZ,TRAILER.z-TRAILER.halfZ);
+  // (heading 90 swaps extents only slightly; use generous test)
+  if(b.y>=TRAILER.deck-0.12&&ox>0.45&&oz>0.45)return TRAILER.deck;
+  return 0;
+}
 function supportUnder(idx){
   var b=sim.boxes[idx];
-  var best=surfaceY(b.x,b.z);
+  var best=Math.max(surfaceY(b.x,b.z),deckOverlapSupport(b));
   var hb=boxHalfExtents(b);
   for(var j=0;j<sim.boxes.length;j++){
     if(j===idx)continue;var o=sim.boxes[j];
@@ -4024,6 +4043,15 @@ function crateLocalXZ(b,wx,wz){
 }
 function forkPenetration(px,pz,h,lift){
   var boxes=forkBoxesAt(lift), total=0;
+  // trailer deck + body: solid below the deck surface (0.95 m)
+  var dk={minX:TRAILER.x-TRAILER.halfX,maxX:TRAILER.x+TRAILER.halfX,minZ:TRAILER.z-TRAILER.halfZ,maxZ:TRAILER.z+TRAILER.halfZ};
+  var deckRect=[[dk.minX,dk.minZ],[dk.maxX,dk.minZ],[dk.maxX,dk.maxZ],[dk.minX,dk.maxZ]];
+  for(var kd=0;kd<boxes.length;kd++){
+    var fd=boxes[kd];
+    if(fd.y0>=TRAILER.deck-0.004)continue;
+    var dd=overlapDepth(localBoxToWorld(fd,px,pz,h),deckRect);
+    if(dd>0)total+=dd+Math.max(0,Math.min(fd.y1,TRAILER.deck)-Math.max(fd.y0,0));
+  }
   for(var j=0;j<sim.boxes.length;j++){
     var b=sim.boxes[j];
     if(b.carried)continue;
@@ -4488,9 +4516,13 @@ function stepSharedPhysics(dt){
   if(keys.forward)thr=1; if(keys.reverse)thr=-1;
   if(keys.left)stIn=-1; if(keys.right)stIn=1;
   var prec=precisionMode();
-  var target=thr>=0?thr*TOP_FWD:thr*TOP_REV;
-  if(prec)target*=PRECISION_FACTOR;
-  var acc=Math.abs(thr)>0.001?DRIVE_ACC:(Math.abs(sim.speed)>0.6?DRIVE_BRAKE_FAST:DRIVE_BRAKE);
+  var gcap=GEAR_SPEEDS[sim.gear-1];
+  var target=thr>=0?thr*gcap:thr*TOP_REV;
+  if(prec){
+    var pcap=TOP_FWD*PRECISION_FACTOR;
+    if(thr>=0)target=thr*Math.min(gcap,pcap); else target=thr*Math.min(TOP_REV,pcap);
+  }
+  var acc=(Math.abs(thr)>0.001?DRIVE_ACC*GEAR_ACC[sim.gear-1]:(Math.abs(sim.speed)>0.6?DRIVE_BRAKE_FAST:DRIVE_BRAKE));
   if(keys.brake){sim.speed*=Math.max(0,1-10*dt);if(Math.abs(sim.speed)<0.03)sim.speed=0;}
   else{
     if(sim.speed<target)sim.speed=Math.min(target,sim.speed+acc*dt);
@@ -4524,7 +4556,7 @@ function stepSharedPhysics(dt){
   wheelSpin.f+=travel/FRONT_TIRE_R;wheelSpin.r+=travel/REAR_TIRE_R;
   updateCrates(dt);
   sim.doorAngle+=((sim.cabDoorOpen?-1.48:0)-sim.doorAngle)*Math.min(1,0.16*dt*60);
-  var gear=sim.speed>0.08?'F':(sim.speed<-0.08?'R':'N');
+  var gear=sim.gear+(sim.speed<-0.08?' R':'');
   $('telemetry').textContent='POS ('+sim.x.toFixed(2)+', '+sim.z.toFixed(2)+') · GEAR: '+gear+' · '+Math.abs(sim.speed*3.6).toFixed(1)+' km/h';
   return travel;
 }
@@ -4978,6 +5010,13 @@ $('btn-mode').addEventListener('click',function(){
 $('slider-lift').addEventListener('input',function(e){setLiftChecked(parseFloat(e.target.value));});
 $('btn-lift-plus').addEventListener('click',function(){setLiftChecked(sim.liftHeight+0.5);});
 $('btn-lift-minus').addEventListener('click',function(){setLiftChecked(sim.liftHeight-0.5);});
+(function(){
+  function bindGear(id,d){var el=$(id),lt=0;
+    el.addEventListener('touchend',function(e){e.preventDefault();lt=Date.now();shiftGear(d);},{passive:false});
+    el.addEventListener('click',function(e){if(Date.now()-lt<800)return;shiftGear(d);});
+  }
+  bindGear('btn-gear-up',1);bindGear('btn-gear-down',-1);
+})();
 $('btn-drop-load').addEventListener('click',function(){ if(sim.carryingIndex>=0){pendingDrop=true;setLiftChecked(0);} else setLiftChecked(0); });
 $('slider-tilt').addEventListener('input',function(e){sim.mastTiltDeg=parseFloat(e.target.value);syncTilt();});
 $('slider-shift').addEventListener('input',function(e){sim.sideShift=parseFloat(e.target.value);$('val-shift').textContent=sim.sideShift.toFixed(2)+' m';});
@@ -5017,6 +5056,8 @@ addEventListener('keydown',function(e){
   if(k==='r')keys.liftUp=true;
   if(k==='f')keys.liftDown=true;
   if(k==='q')keys.tiltFwd=true;
+  if(k===']'&&!e.repeat)shiftGear(1);
+  if(k==='['&&!e.repeat)shiftGear(-1);
   if(k==='e')keys.tiltBack=true;
   if(k==='g'&&!e.repeat)toggleLiftDrop();
   if(k==='c'&&window.__setCam)window.__setCam(sim.cameraMode==='incab'?'hero':'incab');
