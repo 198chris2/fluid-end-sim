@@ -1,0 +1,1686 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>BJ Energy Solutions • Frac Lease Map (Phase 1)</title>
+<!--
+  FRAC LEASE MAP - PHASE 1 (empty lease + wellheads)
+  1 unit = 1 meter. Pad centered at X=0, Z=0. Grade (pad surface) at Y=0.000 m.
+  Coordinates: +X = East, +Z = South (entrance / county road side), +Y = up.
+  Self-contained single file: only external dependency is three.js r128 (multi-CDN fallback).
+-->
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: #8a9a6b; color: #f8fafc;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    overscroll-behavior: none;
+  }
+  #fallback2d, #gl-canvas {
+    position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none;
+  }
+  #gl-canvas { cursor: grab; }
+  #gl-canvas:active { cursor: grabbing; }
+  #gl-canvas.placing { cursor: crosshair; }
+
+  /* Top bar */
+  .top-bar {
+    position: fixed; top: max(8px, env(safe-area-inset-top)); left: 8px; right: 8px;
+    z-index: 20; pointer-events: none;
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 6px;
+  }
+  .title-pill, .status-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 9999px; padding: 6px 12px;
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.28);
+    font-size: 12px; font-weight: 700; color: #f8fafc; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; max-width: 62vw;
+  }
+  .brand-dot { width: 10px; height: 10px; border-radius: 3px; background: #15499f; border: 1.5px solid #dbeafe; flex-shrink: 0; }
+  .status-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
+    color: #bfdbfe; border-color: rgba(96, 165, 250, 0.55);
+  }
+  .loading-note {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    z-index: 15; pointer-events: none; background: rgba(15,23,42,0.85); color: #e2e8f0;
+    padding: 8px 14px; border-radius: 12px; font-size: 12px; font-weight: 600;
+  }
+
+  /* Camera preset bar (right side) */
+  .view-bar {
+    position: fixed; right: 8px; top: calc(max(8px, env(safe-area-inset-top)) + 44px);
+    z-index: 20; display: flex; flex-direction: column; gap: 6px; align-items: flex-end;
+  }
+
+  /* Bottom dock */
+  .dock {
+    position: fixed; bottom: max(8px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+    z-index: 20; display: flex; flex-direction: column; align-items: center; gap: 6px;
+    width: max-content; max-width: calc(100vw - 12px);
+    background: rgba(15, 23, 42, 0.94); border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 18px; padding: 8px 10px;
+    box-shadow: 0 14px 32px rgba(15, 23, 42, 0.42);
+  }
+  .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
+  .sel-row { border-bottom: 1px solid rgba(148,163,184,0.25); padding-bottom: 6px; width: 100%; }
+  .sel-title {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 800;
+    color: #fde68a; padding: 0 4px;
+  }
+  .btn {
+    appearance: none; border: 1px solid rgba(100, 116, 139, 0.65); background: rgba(30, 41, 59, 0.96);
+    color: #f1f5f9; font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1;
+    min-height: 36px; padding: 8px 12px; border-radius: 9999px; cursor: pointer; white-space: nowrap;
+    transition: transform 0.08s ease, background 0.15s ease;
+  }
+  .btn:active { transform: scale(0.95); }
+  .btn.on { background: #15499f; border-color: #93c5fd; color: #fff; }
+  .btn-primary { background: #15499f; border-color: #60a5fa; color: #fff; font-weight: 800; }
+  .btn-primary.armed { background: #f59e0b; border-color: #fde68a; color: #1f1300; }
+  .btn-danger { background: rgba(239, 68, 68, 0.28); border-color: rgba(248, 113, 113, 0.8); color: #fecaca; }
+  .btn-good { background: rgba(16, 185, 129, 0.26); border-color: rgba(52, 211, 153, 0.78); color: #a7f3d0; }
+  .btn-sm { min-height: 32px; padding: 6px 10px; font-size: 11.5px; }
+  .view-bar .btn { background: rgba(15, 23, 42, 0.9); }
+  input.name-input {
+    width: 96px; min-height: 32px; border-radius: 9999px; border: 1px solid #60a5fa;
+    background: #0b1220; color: #fff; padding: 4px 10px; font-size: 16px; font-weight: 700;
+    text-align: center; outline: none;
+  }
+  .hint {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    top: calc(max(8px, env(safe-area-inset-top)) + 44px);
+    z-index: 25; background: rgba(245, 158, 11, 0.95); color: #1f1300;
+    font-size: 12px; font-weight: 800; padding: 7px 14px; border-radius: 9999px;
+    display: none; pointer-events: none; max-width: 70vw; text-align: center;
+  }
+  .hint.show { display: block; }
+  .toast {
+    position: fixed; left: 50%; transform: translate(-50%, -12px);
+    top: calc(max(8px, env(safe-area-inset-top)) + 84px);
+    z-index: 60; background: #10b981; color: #022c22; font-size: 12px; font-weight: 700;
+    padding: 8px 14px; border-radius: 9999px; opacity: 0; pointer-events: none;
+    transition: opacity 0.25s ease, transform 0.25s ease; max-width: 90vw; text-align: center;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.err { background: #ef4444; color: #fff; }
+
+  #error-box {
+    display: none; position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%);
+    z-index: 50; background: #7f1d1d; border: 1px solid #f87171; color: #fef2f2;
+    padding: 12px 16px; border-radius: 14px; font-size: 13px; max-width: 90vw; text-align: center;
+  }
+  .hidden { display: none !important; }
+
+  /* Export preview modal (fallback when a file download isn't possible, e.g. some iOS in-app views) */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 40; display: none; align-items: center; justify-content: center;
+    padding: 14px; background: rgba(2, 6, 23, 0.86);
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    width: 100%; max-width: 720px; max-height: 84vh; background: #0f172a;
+    border: 1px solid rgba(71, 85, 105, 0.85); border-radius: 18px;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .modal-header { padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid #1e293b; }
+  .modal-header h2 { margin: 0; font-size: 14px; }
+  .modal-body { padding: 10px 12px; overflow: auto; flex: 1; }
+  .modal-body textarea {
+    width: 100%; height: 50vh; background: #060a12; color: #e2e8f0; border: 1px solid #1e293b; border-radius: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; user-select: text; -webkit-user-select: text;
+  }
+</style>
+</head>
+<body>
+  <!-- FRAME 0: immediate 2D plan fallback drawn before/while three.js loads, so the page never opens black -->
+  <canvas id="fallback2d"></canvas>
+  <div id="loading-note" class="loading-note">Loading 3D lease…</div>
+  <canvas id="gl-canvas" class="hidden"></canvas>
+
+  <div class="top-bar">
+    <div class="title-pill"><span class="brand-dot"></span><span>BJ Energy Solutions • Frac Lease Map</span></div>
+    <div class="status-pill" id="status-pill">Phase 1 • 0 wells</div>
+  </div>
+
+  <div class="hint" id="hint">Tap on the pad to place a wellhead</div>
+
+  <div class="view-bar" id="view-bar">
+    <button class="btn btn-sm" data-view="overhead" type="button">Overhead</button>
+    <button class="btn btn-sm" data-view="entrance" type="button">Entrance</button>
+    <button class="btn btn-sm" data-view="corner" type="button">3/4 Corner</button>
+    <button class="btn btn-sm" data-view="wellhead" type="button">Wellhead</button>
+  </div>
+
+  <nav class="dock" aria-label="Lease map controls">
+    <div class="row sel-row hidden" id="sel-row">
+      <span class="sel-title" id="sel-title">Well 1H</span>
+      <input class="name-input hidden" id="name-input" maxlength="24" aria-label="Well name">
+      <button class="btn btn-sm" id="btn-rename" type="button">Rename</button>
+      <button class="btn btn-sm" id="btn-rot-l" type="button">⟲ 15°</button>
+      <button class="btn btn-sm" id="btn-rot-r" type="button">⟳ 15°</button>
+      <button class="btn btn-sm" id="btn-focus" type="button">Focus</button>
+      <button class="btn btn-sm btn-danger" id="btn-delete" type="button">Delete</button>
+      <button class="btn btn-sm" id="btn-deselect" type="button">Done</button>
+    </div>
+    <div class="row">
+      <button class="btn btn-primary" id="btn-add" type="button">+ Add Wellhead</button>
+      <button class="btn on" id="btn-snap" type="button">Snap 10 m: ON</button>
+      <button class="btn on" id="btn-labels" type="button">Labels: ON</button>
+      <button class="btn" id="btn-wells" type="button">Wells ▸</button>
+    </div>
+    <div class="row">
+      <button class="btn btn-good" id="btn-export" type="button">Export .json</button>
+      <button class="btn" id="btn-import" type="button">Import .json</button>
+      <button class="btn btn-danger" id="btn-clear" type="button">Clear Wells</button>
+      <input type="file" id="import-file" accept=".json,application/json,text/plain" class="hidden">
+    </div>
+  </nav>
+
+  <div id="error-box"></div>
+  <div id="toast" class="toast"></div>
+
+  <div class="modal-backdrop" id="json-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Lease layout JSON</h2>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-sm" id="btn-copy-json" type="button">Copy</button>
+          <button class="btn btn-sm" id="btn-close-json" type="button">Close</button>
+        </div>
+      </div>
+      <div class="modal-body"><textarea id="json-text" readonly></textarea></div>
+    </div>
+  </div>
+
+<script>
+  // FRAME 0 2D plan view (runs immediately, no dependencies)
+  (function () {
+    var c = document.getElementById('fallback2d');
+    function draw() {
+      var dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+      var w = window.innerWidth, h = window.innerHeight;
+      c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+      var g = c.getContext('2d'); if (!g) return;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.fillStyle = '#8a9a6b'; g.fillRect(0, 0, w, h);
+      var s = Math.min(w / 170, h / 190);
+      var cx = w / 2, cy = h / 2 + 10;
+      function R(x0, z0, x1, z1, col) { g.fillStyle = col; g.fillRect(cx + x0 * s, cy + z0 * s, (x1 - x0) * s, (z1 - z0) * s); }
+      R(-66, -51, 66, 51, '#8f7a58');          // berm
+      R(-60, -45, 60, 45, '#b9a684');          // pad
+      R(-7, 51, 7, 84, '#b9a684');             // lease road
+      R(-90, 84, 90, 92, '#4b4f55');           // county road
+      g.strokeStyle = 'rgba(255,255,255,0.18)'; g.lineWidth = 1;
+      for (var x = -60; x <= 60; x += 10) { g.beginPath(); g.moveTo(cx + x * s, cy - 45 * s); g.lineTo(cx + x * s, cy + 45 * s); g.stroke(); }
+      for (var z = -45; z <= 45; z += 10) { g.beginPath(); g.moveTo(cx - 60 * s, cy + z * s); g.lineTo(cx + 60 * s, cy + z * s); g.stroke(); }
+      g.fillStyle = '#15499f'; g.fillRect(cx + 10 * s, cy + 52 * s, 6 * s, 2.2 * s);
+      g.fillStyle = '#e2e8f0'; g.font = 'bold 12px sans-serif'; g.textAlign = 'center';
+      g.fillText('FRAC LEASE MAP • plan view', cx, cy - 56 * s);
+    }
+    draw();
+    window.addEventListener('resize', function () { if (!window.__lease3dReady) draw(); });
+  })();
+</script>
+
+<!-- three.js r128 classic build, multi-CDN fallback: cdnjs -> jsDelivr -> unpkg -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+  if (typeof THREE === 'undefined') {
+    document.write('<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"><\/script>');
+  }
+</script>
+<script>
+  if (typeof THREE === 'undefined') {
+    document.write('<script src="https://unpkg.com/three@0.128.0/build/three.min.js"><\/script>');
+  }
+</script>
+
+<script>
+(function () {
+  'use strict';
+
+  // =====================================================================
+  // 0. BOOT / ERRORS
+  // =====================================================================
+  var errorBox = document.getElementById('error-box');
+  function showError(msg) { errorBox.textContent = msg; errorBox.style.display = 'block'; }
+  if (typeof THREE === 'undefined') {
+    document.getElementById('loading-note').textContent = '3D engine could not load (offline?). Showing 2D plan view.';
+    showError('three.js failed to load from cdnjs, jsDelivr and unpkg. Check your connection and reload.');
+    return;
+  }
+
+  var isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+    (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+
+  var glCanvas = document.getElementById('gl-canvas');
+  var fallback2d = document.getElementById('fallback2d');
+  var renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      canvas: glCanvas,
+      antialias: !isMobile,
+      alpha: false,
+      powerPreference: 'default'
+    });
+  } catch (err) {
+    document.getElementById('loading-note').textContent = 'WebGL unavailable on this device. Showing 2D plan view.';
+    showError('WebGL initialization failed: ' + (err && err.message ? err.message : String(err)));
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.toneMapping = THREE.LinearToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.shadowMap.enabled = false;
+
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xbcd3ea);
+  scene.fog = new THREE.Fog(0xbcd3ea, 320, 900);
+
+  var camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 2000);
+
+  // =====================================================================
+  // 1. LEASE GEOMETRY CONSTANTS (meters)
+  // =====================================================================
+  var LEASE = {
+    name: 'Frac Lease',
+    pad: { width: 120, depth: 90, thickness: 0.3, surfaceY: 0.0 },   // X: -60..60, Z: -45..45
+    berm: { width: 6, height: 0.8 },
+    leaseRoad: { width: 14, zStart: 51, zEnd: 84 },
+    countyRoad: { width: 8, zCenter: 88, length: 400 },
+    entrance: { x: 0, z: 51 },
+    wellSpacing: 10
+  };
+  var PAD_HX = LEASE.pad.width / 2, PAD_HZ = LEASE.pad.depth / 2;
+  var STORAGE_KEY = 'bj_frac_lease_map_v1';
+
+  var COLORS = {
+    bjBlue: '#15499f',
+    brushedSteel: '#b8bcc2',
+    stainless: '#d4d8dc',
+    epdmBlack: '#141414',
+    handwheelRed: '#c8202a',
+    handwheelBlue: '#15499f',
+    caliche: '#b9a684',
+    berm: '#8f7a58',
+    grass: '#7f915f',
+    asphalt: '#3f4349',
+    valveGreen: '#1f9d55',
+    safetyYellow: '#f2c200'
+  };
+
+  // =====================================================================
+  // 2. SHARED PROCEDURAL TEXTURES (no bumpMap anywhere)
+  // =====================================================================
+  var TEX = {};
+  var MAX_ANISO = Math.min(4, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1);
+  function seeded(seed) { var s = seed >>> 0; return function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+
+  function makeCanvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+
+  function gravelTexture() {
+    if (TEX.gravel) return TEX.gravel;
+    var c = makeCanvas(512, 512), g = c.getContext('2d'), rnd = seeded(7);
+    g.fillStyle = '#b8a583'; g.fillRect(0, 0, 512, 512);
+    for (var i = 0; i < 9000; i++) {
+      var v = rnd();
+      g.fillStyle = v < 0.33 ? 'rgba(120,100,72,0.55)' : v < 0.66 ? 'rgba(222,210,186,0.6)' : 'rgba(150,138,116,0.5)';
+      var r = 1 + rnd() * 2.6;
+      g.beginPath(); g.arc(rnd() * 512, rnd() * 512, r, 0, Math.PI * 2); g.fill();
+    }
+    // faint tire tracks
+    g.strokeStyle = 'rgba(90,75,52,0.13)'; g.lineWidth = 9;
+    for (var t = 0; t < 5; t++) { var y = 40 + t * 100; g.beginPath(); g.moveTo(0, y); g.bezierCurveTo(170, y + 25, 340, y - 25, 512, y + 5); g.stroke(); }
+    var tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = MAX_ANISO;
+    TEX.gravel = tex;
+    return tex;
+  }
+  function grassTexture() {
+    if (TEX.grass) return TEX.grass;
+    var c = makeCanvas(256, 256), g = c.getContext('2d'), rnd = seeded(19);
+    g.fillStyle = '#7f915f'; g.fillRect(0, 0, 256, 256);
+    for (var i = 0; i < 5000; i++) {
+      var v = rnd();
+      g.fillStyle = v < 0.3 ? 'rgba(95,110,62,0.55)' : v < 0.6 ? 'rgba(150,160,100,0.45)' : 'rgba(140,118,80,0.35)';
+      g.fillRect(rnd() * 256, rnd() * 256, 1 + rnd() * 2, 2 + rnd() * 4);
+    }
+    var tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(60, 60);
+    tex.encoding = THREE.sRGBEncoding;
+    TEX.grass = tex;
+    return tex;
+  }
+  function bermTexture() {
+    if (TEX.berm) return TEX.berm;
+    var c = makeCanvas(256, 256), g = c.getContext('2d'), rnd = seeded(31);
+    g.fillStyle = '#8f7a58'; g.fillRect(0, 0, 256, 256);
+    for (var i = 0; i < 3000; i++) {
+      g.fillStyle = rnd() < 0.5 ? 'rgba(70,56,36,0.35)' : 'rgba(170,150,115,0.35)';
+      g.beginPath(); g.arc(rnd() * 256, rnd() * 256, 1 + rnd() * 3, 0, Math.PI * 2); g.fill();
+    }
+    var tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(8, 2);
+    tex.encoding = THREE.sRGBEncoding;
+    TEX.berm = tex;
+    return tex;
+  }
+  function asphaltTexture() {
+    if (TEX.asphalt) return TEX.asphalt;
+    var c = makeCanvas(256, 256), g = c.getContext('2d'), rnd = seeded(43);
+    g.fillStyle = '#3f4349'; g.fillRect(0, 0, 256, 256);
+    for (var i = 0; i < 4000; i++) {
+      var v = 50 + Math.floor(rnd() * 50);
+      g.fillStyle = 'rgba(' + v + ',' + v + ',' + (v + 4) + ',0.5)';
+      g.fillRect(rnd() * 256, rnd() * 256, 1 + rnd() * 2, 1 + rnd() * 2);
+    }
+    var tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(50, 1);
+    tex.encoding = THREE.sRGBEncoding;
+    TEX.asphalt = tex;
+    return tex;
+  }
+  function brushedTexture() {
+    if (TEX.brushed) return TEX.brushed;
+    var c = makeCanvas(256, 256), g = c.getContext('2d'), rnd = seeded(59);
+    g.fillStyle = '#c3c7cc'; g.fillRect(0, 0, 256, 256);
+    for (var i = 0; i < 1400; i++) {
+      var y = rnd() * 256, v = rnd();
+      g.strokeStyle = v < 0.5 ? 'rgba(255,255,255,0.18)' : 'rgba(90,95,102,0.16)';
+      g.lineWidth = 0.6 + rnd() * 1.2;
+      g.beginPath(); g.moveTo(0, y); g.lineTo(256, y + (rnd() - 0.5) * 2); g.stroke();
+    }
+    var tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.encoding = THREE.sRGBEncoding;
+    TEX.brushed = tex;
+    return tex;
+  }
+  // 1024x256 canvas decal/stencil
+  function decalTexture(key, draw) {
+    if (TEX[key]) return TEX[key];
+    var c = makeCanvas(1024, 256);
+    draw(c.getContext('2d'), 1024, 256);
+    var tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = MAX_ANISO;
+    TEX[key] = tex;
+    return tex;
+  }
+
+  // =====================================================================
+  // 3. SHARED MATERIALS
+  // =====================================================================
+  function std(opts) { return new THREE.MeshStandardMaterial(opts); }
+  var MAT = {
+    gravel: std({ map: gravelTexture(), roughness: 1.0, metalness: 0.0 }),
+    grass: std({ map: grassTexture(), roughness: 1.0, metalness: 0.0 }),
+    berm: std({ map: bermTexture(), roughness: 1.0, metalness: 0.0 }),
+    asphalt: std({ map: asphaltTexture(), roughness: 0.95, metalness: 0.0 }),
+    roadPaint: std({ color: 0xe8e2c8, roughness: 0.8 }),
+    steel: std({ map: brushedTexture(), color: 0xb8bcc2, roughness: 0.38, metalness: 0.82 }),
+    stainless: std({ map: brushedTexture(), color: 0xd9dde1, roughness: 0.28, metalness: 0.9 }),
+    steelDark: std({ color: 0x4b5159, roughness: 0.5, metalness: 0.7 }),
+    epdm: std({ color: 0x141414, roughness: 0.92, metalness: 0.0 }),
+    concrete: std({ color: 0x9a9a94, roughness: 0.95, metalness: 0.0 }),
+    bjBlue: std({ color: 0x15499f, roughness: 0.45, metalness: 0.25 }),
+    wheelRed: std({ color: 0xc8202a, roughness: 0.45, metalness: 0.2 }),
+    wheelBlue: std({ color: 0x15499f, roughness: 0.45, metalness: 0.2 }),
+    wheelClosed: std({ color: 0xc8202a, roughness: 0.45, metalness: 0.2 }),
+    galvanized: std({ color: 0xa7adb3, roughness: 0.55, metalness: 0.7 }),
+    wood: std({ color: 0x6b4f33, roughness: 0.9 }),
+    yellow: std({ color: 0xf2c200, roughness: 0.6 }),
+    black: std({ color: 0x1a1a1a, roughness: 0.7 }),
+    white: std({ color: 0xf1f1ee, roughness: 0.7 }),
+    selectRing: new THREE.MeshBasicMaterial({ color: 0xffc53d, transparent: true, opacity: 0.9, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+    ghost: std({ color: 0x15499f, roughness: 0.6, transparent: true, opacity: 0.45 })
+  };
+  function decalMaterial(tex, transparent) {
+    return new THREE.MeshStandardMaterial({
+      map: tex, transparent: !!transparent, roughness: 0.6, metalness: 0.05,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+    });
+  }
+
+  // =====================================================================
+  // 4. LIGHTS + ENVIRONMENT
+  // =====================================================================
+  (function buildEnv() {
+    var c = makeCanvas(256, 128), g = c.getContext('2d');
+    var grad = g.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0, '#dbeafe'); grad.addColorStop(0.5, '#b8c7d6'); grad.addColorStop(0.52, '#8b8a78'); grad.addColorStop(1, '#5d5a48');
+    g.fillStyle = grad; g.fillRect(0, 0, 256, 128);
+    var t = new THREE.CanvasTexture(c);
+    t.mapping = THREE.EquirectangularReflectionMapping;
+    scene.environment = t;
+  })();
+  scene.add(new THREE.HemisphereLight(0xdfeeff, 0x6b6248, 0.75));
+  var sun = new THREE.DirectionalLight(0xfff4e0, 1.05);
+  sun.position.set(-60, 110, 70);
+  scene.add(sun);
+  var fill = new THREE.DirectionalLight(0xcfe0ff, 0.3);
+  fill.position.set(70, 40, -60);
+  scene.add(fill);
+
+  // =====================================================================
+  // 5. ENTITY REGISTRY  (modular "add unit" pattern for later phases)
+  // =====================================================================
+  // Each entity type registers a definition:
+  //   { label, category, movable, build(entity) -> THREE.Object3D,
+  //     footprint: {length, width}, serialize(entity)->extra, deserialize(entity, data), defaults }
+  // Entity record (plain data, serializable):
+  //   { id, type, name, position:[x,y,z], rotationY (deg), scale, state:{}, meta:{}, obj: Object3D }
+  var Registry = {
+    types: {},
+    entities: {},
+    order: [],
+    nextNum: 1,
+    groups: {},
+    registerType: function (type, def) { this.types[type] = def; },
+    group: function (category) {
+      if (!this.groups[category]) {
+        var g = new THREE.Group(); g.name = 'group_' + category; scene.add(g); this.groups[category] = g;
+      }
+      return this.groups[category];
+    },
+    add: function (type, opts) {
+      opts = opts || {};
+      var def = this.types[type];
+      if (!def) { console.warn('Unknown entity type', type); return null; }
+      var e = {
+        id: opts.id || (type + '_' + (this.nextNum++)),
+        type: type,
+        name: opts.name || (def.label + ' ' + this.nextNum),
+        position: opts.position ? opts.position.slice(0, 3) : [0, 0, 0],
+        rotationY: opts.rotationY || 0,
+        state: opts.state ? JSON.parse(JSON.stringify(opts.state)) : JSON.parse(JSON.stringify(def.defaultState || {})),
+        meta: opts.meta || {},
+        obj: null
+      };
+      e.position[1] = 0; // everything is grounded at grade
+      e.obj = def.build(e);
+      e.obj.userData.entityId = e.id;
+      e.obj.traverse(function (o) { o.userData.entityId = e.id; });
+      this.group(def.category || 'misc').add(e.obj);
+      this.entities[e.id] = e;
+      this.order.push(e.id);
+      this.sync(e);
+      if (def.afterAdd) def.afterAdd(e);
+      return e;
+    },
+    sync: function (e) {
+      e.obj.position.set(e.position[0], e.position[1], e.position[2]);
+      e.obj.rotation.set(0, THREE.MathUtils.degToRad(e.rotationY), 0);
+    },
+    remove: function (id) {
+      var e = this.entities[id]; if (!e) return;
+      if (e.obj.parent) e.obj.parent.remove(e.obj);
+      disposeObject(e.obj);
+      delete this.entities[id];
+      var i = this.order.indexOf(id); if (i >= 0) this.order.splice(i, 1);
+    },
+    list: function (type) {
+      var out = [];
+      for (var i = 0; i < this.order.length; i++) {
+        var e = this.entities[this.order[i]];
+        if (!type || e.type === type) out.push(e);
+      }
+      return out;
+    },
+    clearMovable: function () {
+      var self = this;
+      this.list().forEach(function (e) { if (self.types[e.type].movable) self.remove(e.id); });
+    }
+  };
+  function disposeObject(root) {
+    root.traverse(function (o) {
+      if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
+      // materials are shared; label sprites own their material+texture
+      if (o.isSprite && o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); }
+    });
+  }
+
+  // Shared geometries for wellheads (created once, reused by every well)
+  var GEO = {};
+  function sharedGeo(key, make) { if (!GEO[key]) { GEO[key] = make(); GEO[key].userData.shared = true; } return GEO[key]; }
+
+  function mesh(geo, mat, x, y, z) { var m = new THREE.Mesh(geo, mat); m.position.set(x || 0, y || 0, z || 0); return m; }
+  function cyl(rTop, rBot, h, seg) { return new THREE.CylinderGeometry(rTop, rBot, h, seg || 20); }
+
+  // =====================================================================
+  // 6. STATIC LEASE (basic setup): terrain, pad, berm, roads, cattle guard,
+  //    gate, fence, lease sign, containment berm
+  // =====================================================================
+  var staticRoot = new THREE.Group(); staticRoot.name = 'lease_static'; scene.add(staticRoot);
+  var staticObjects = []; // for export
+
+  function box(w, h, d, mat, x, y, z) { var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); staticRoot.add(m); return m; }
+
+  // terrain (surrounding grass/dirt), slightly below grade
+  (function () {
+    var g = new THREE.PlaneGeometry(1400, 1400);
+    var m = new THREE.Mesh(g, MAT.grass); m.rotation.x = -Math.PI / 2; m.position.y = -0.06; staticRoot.add(m);
+  })();
+
+  // pad: top surface exactly at Y = 0.000
+  (function () {
+    var t = LEASE.pad.thickness;
+    var geo = new THREE.BoxGeometry(LEASE.pad.width, t, LEASE.pad.depth);
+    var side = MAT.berm;
+    var m = new THREE.Mesh(geo, [side, side, MAT.gravel, side, side, side]);
+    m.position.set(0, -t / 2, 0);
+    m.name = 'lease_pad';
+    staticRoot.add(m);
+    staticObjects.push({ id: 'pad', type: 'lease_pad', name: 'Lease Pad', position: [0, 0, 0], rotationY: 0,
+      dimensions: { width: LEASE.pad.width, depth: LEASE.pad.depth, thickness: t, surfaceY: 0 }, colors: { top: COLORS.caliche } });
+  })();
+
+  // 10 m snap grid overlay on the pad (visual helper)
+  var gridHelper = (function () {
+    var pts = [];
+    for (var x = -PAD_HX; x <= PAD_HX + 0.01; x += LEASE.wellSpacing) { pts.push(x, 0.012, -PAD_HZ, x, 0.012, PAD_HZ); }
+    for (var z = -PAD_HZ; z <= PAD_HZ + 0.01; z += LEASE.wellSpacing) { pts.push(-PAD_HX, 0.012, z, PAD_HX, 0.012, z); }
+    var g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    var l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22, depthWrite: false }));
+    l.name = 'snap_grid';
+    scene.add(l);
+    return l;
+  })();
+
+  // perimeter berm (with opening for lease road on south side)
+  (function () {
+    var bw = LEASE.berm.width, bh = LEASE.berm.height;
+    var outerX = PAD_HX + bw, outerZ = PAD_HZ + bw;
+    var mat = MAT.berm;
+    function bermSeg(x0, z0, x1, z1) {
+      // trapezoidal berm via scaled box: build as 4-sided prism using Extrude? simpler: box for base + narrower top box
+      var w = x1 - x0, d = z1 - z0;
+      var base = box(w, bh * 0.55, d, mat, (x0 + x1) / 2, bh * 0.275 - 0.05, (z0 + z1) / 2);
+      var top = new THREE.Mesh(new THREE.BoxGeometry(w > d ? w : w * 0.55, bh * 0.45, w > d ? d * 0.55 : d), mat);
+      top.position.set((x0 + x1) / 2, bh * 0.55 + bh * 0.225 - 0.05, (z0 + z1) / 2);
+      staticRoot.add(top);
+      return base;
+    }
+    bermSeg(-outerX, -outerZ, outerX, -PAD_HZ);           // north
+    var gap = LEASE.leaseRoad.width / 2 + 0.5;             // opening where the lease road crosses the south berm
+    bermSeg(-outerX, PAD_HZ, -gap, outerZ);
+    bermSeg(gap, PAD_HZ, outerX, outerZ);
+    bermSeg(-outerX, -PAD_HZ, -PAD_HX, PAD_HZ);           // west
+    bermSeg(PAD_HX, -PAD_HZ, outerX, PAD_HZ);             // east
+    staticObjects.push({ id: 'berm', type: 'perimeter_berm', name: 'Perimeter Berm', position: [0, 0, 0], rotationY: 0,
+      dimensions: { width: bw, height: bh, outerWidth: outerX * 2, outerDepth: outerZ * 2 }, colors: { body: COLORS.berm } });
+  })();
+
+  // lease road from entrance to county road (crosses the south berm)
+  (function () {
+    var w = LEASE.leaseRoad.width, z0 = LEASE.leaseRoad.zStart, z1 = LEASE.leaseRoad.zEnd;
+    var geo = new THREE.BoxGeometry(w, 0.26, z1 - z0);
+    var m = new THREE.Mesh(geo, [MAT.berm, MAT.berm, MAT.gravel, MAT.berm, MAT.berm, MAT.berm]);
+    m.position.set(0, -0.13 - 0.02, (z0 + z1) / 2); // top at -0.02, just under grade so it meets the pad cleanly
+    staticRoot.add(m);
+    // ramp up onto pad: sloped strip across the berm
+    staticObjects.push({ id: 'lease_road', type: 'lease_road', name: 'Lease Road', position: [0, -0.02, (z0 + z1) / 2], rotationY: 0,
+      dimensions: { width: w, length: z1 - z0 }, colors: { top: COLORS.caliche } });
+  })();
+
+  // county road (east-west) along the south
+  (function () {
+    var cr = LEASE.countyRoad;
+    var m = box(cr.length, 0.08, cr.width, MAT.asphalt, 0, -0.06, cr.zCenter);
+    // dashed center line
+    for (var x = -cr.length / 2 + 3; x < cr.length / 2; x += 9) {
+      var d = new THREE.Mesh(new THREE.PlaneGeometry(4, 0.15), MAT.roadPaint);
+      d.rotation.x = -Math.PI / 2; d.position.set(x, -0.015, cr.zCenter); staticRoot.add(d);
+    }
+    staticObjects.push({ id: 'county_road', type: 'county_road', name: 'County Road', position: [0, -0.02, cr.zCenter], rotationY: 0,
+      dimensions: { width: cr.width, length: cr.length }, colors: { top: COLORS.asphalt } });
+  })();
+
+  // cattle guard at the entrance (steel pipe grid, flush with grade)
+  (function () {
+    var w = LEASE.leaseRoad.width, z = LEASE.entrance.z + 3.0;
+    var frame = box(w + 0.6, 0.12, 3.0, MAT.steelDark, 0, -0.05, z);
+    var pipeGeo = new THREE.CylinderGeometry(0.045, 0.045, w, 8);
+    var n = 16;
+    for (var i = 0; i < n; i++) {
+      var p = new THREE.Mesh(pipeGeo, MAT.steel);
+      p.rotation.z = Math.PI / 2;
+      p.position.set(0, 0.0, z - 1.35 + i * (2.7 / (n - 1)));
+      staticRoot.add(p);
+    }
+    [-1, 1].forEach(function (s) {
+      box(0.25, 0.06, 3.0, MAT.steel, s * (w / 2 + 0.15), 0.0, z);
+    });
+    staticObjects.push({ id: 'cattle_guard', type: 'cattle_guard', name: 'Cattle Guard', position: [0, 0, z], rotationY: 0,
+      dimensions: { width: w + 0.6, length: 3.0 }, colors: { steel: COLORS.brushedSteel } });
+  })();
+
+  // gate posts + open gate panels swung into the lease
+  (function () {
+    var w = LEASE.leaseRoad.width, z = LEASE.entrance.z + 6.0;
+    [-1, 1].forEach(function (s) {
+      var post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.8, 12), MAT.galvanized);
+      post.position.set(s * (w / 2 + 0.6), 0.9, z); staticRoot.add(post);
+      // gate panel (open, swung 90 deg into lease along Z)
+      var panel = new THREE.Group();
+      for (var k = 0; k < 4; k++) {
+        var rail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, w / 2, 8), MAT.galvanized);
+        rail.rotation.x = Math.PI / 2; rail.position.set(0, 0.35 + k * 0.35, -w / 4); panel.add(rail);
+      }
+      for (var j = 0; j <= 4; j++) {
+        var v = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.2, 6), MAT.galvanized);
+        v.position.set(0, 0.85, -j * (w / 8)); panel.add(v);
+      }
+      panel.position.set(s * (w / 2 + 0.6), 0, z - 0.1);
+      staticRoot.add(panel);
+    });
+    staticObjects.push({ id: 'gate', type: 'lease_gate', name: 'Lease Gate (open)', position: [0, 0, z], rotationY: 0,
+      dimensions: { width: w + 1.2, height: 1.8 }, colors: { steel: COLORS.brushedSteel } });
+  })();
+
+  // wire fence along outside of the berm (posts + 3 wires), gap at entrance road
+  (function () {
+    var off = LEASE.berm.width + 0.8;
+    var xE = PAD_HX + off, zE = PAD_HZ + off;
+    var postGeo = new THREE.CylinderGeometry(0.06, 0.07, 1.4, 6);
+    var posts = [];
+    function run(x0, z0, x1, z1, skip) {
+      var len = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.round(len / 6));
+      for (var i = 0; i <= n; i++) {
+        var t = i / n, x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t;
+        if (skip && skip(x, z)) continue;
+        posts.push([x, z]);
+      }
+      for (var k = 0; k < 3; k++) {
+        var y = 0.45 + k * 0.4;
+        if (!skip) {
+          var l = Math.hypot(x1 - x0, z1 - z0);
+          var wire = new THREE.Mesh(new THREE.BoxGeometry(l, 0.015, 0.015), MAT.steelDark);
+          wire.position.set((x0 + x1) / 2, y, (z0 + z1) / 2);
+          wire.rotation.y = -Math.atan2(z1 - z0, x1 - x0);
+          staticRoot.add(wire);
+        } else {
+          // south side: two segments either side of road
+          var half = LEASE.leaseRoad.width / 2 + 0.8;
+          [[x0, -half], [half, x1]].forEach(function (seg) {
+            var l2 = seg[1] - seg[0];
+            var wire2 = new THREE.Mesh(new THREE.BoxGeometry(l2, 0.015, 0.015), MAT.steelDark);
+            wire2.position.set((seg[0] + seg[1]) / 2, y, z0);
+            staticRoot.add(wire2);
+          });
+        }
+      }
+    }
+    run(-xE, -zE, xE, -zE);
+    run(-xE, zE, xE, zE, function (x) { return Math.abs(x) < LEASE.leaseRoad.width / 2 + 0.8; });
+    run(-xE, -zE, -xE, zE);
+    run(xE, -zE, xE, zE);
+    var inst = new THREE.InstancedMesh(postGeo, MAT.wood, posts.length);
+    var mtx = new THREE.Matrix4();
+    posts.forEach(function (p, i) { mtx.makeTranslation(p[0], 0.7, p[1]); inst.setMatrixAt(i, mtx); });
+    staticRoot.add(inst);
+    staticObjects.push({ id: 'fence', type: 'perimeter_fence', name: 'Perimeter Fence', position: [0, 0, 0], rotationY: 0,
+      dimensions: { height: 1.4, posts: posts.length }, colors: { posts: '#6b4f33' } });
+  })();
+
+  // lease sign near entrance (right side of lease road), canvas decal 1024x256
+  (function () {
+    var x = LEASE.leaseRoad.width / 2 + 3.0, z = LEASE.entrance.z + 12;
+    [-1.3, 1.3].forEach(function (dx) {
+      var p = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.6, 0.12), MAT.wood);
+      p.position.set(x + dx, 1.3, z + 0.05); staticRoot.add(p);
+    });
+    var board = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.8, 0.06), MAT.white);
+    board.position.set(x, 2.05, z); staticRoot.add(board);
+    var tex = decalTexture('lease_sign', function (g, W, H) {
+      g.fillStyle = '#f8fafc'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#15499f'; g.fillRect(0, 0, W, 92);
+      g.fillStyle = '#ffffff'; g.font = '900 64px Arial, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('BJ ENERGY SOLUTIONS', W / 2, 48);
+      g.fillStyle = '#15499f'; g.font = '900 70px Arial, Helvetica, sans-serif';
+      g.fillText('FRAC LEASE  •  AUTHORIZED PERSONNEL ONLY', W / 2, 140);
+      g.fillStyle = '#0f172a'; g.font = '700 46px Arial, Helvetica, sans-serif';
+      g.fillText('HARD HAT  •  SAFETY GLASSES  •  H2S MONITOR REQUIRED', W / 2, 212);
+      g.strokeStyle = '#15499f'; g.lineWidth = 10; g.strokeRect(5, 5, W - 10, H - 10);
+    });
+    var dm = decalMaterial(tex, false);
+    var front = new THREE.Mesh(new THREE.PlaneGeometry(3.16, 0.79), dm);
+    front.position.set(x, 2.05, z + 0.031); staticRoot.add(front);
+    var back = new THREE.Mesh(new THREE.PlaneGeometry(3.16, 0.79), dm);
+    back.position.set(x, 2.05, z - 0.031); back.rotation.y = Math.PI; staticRoot.add(back);
+    staticObjects.push({ id: 'lease_sign', type: 'lease_sign', name: 'Lease Sign', position: [x, 0, z], rotationY: 0,
+      dimensions: { width: 3.2, height: 2.6 }, colors: { face: '#f8fafc', brand: COLORS.bjBlue } });
+  })();
+
+  // containment / bermed staging area in the NW corner of the pad (lined with black EPDM)
+  (function () {
+    var x0 = -56, x1 = -30, z0 = -42, z1 = -26;
+    var liner = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), MAT.epdm);
+    liner.rotation.x = -Math.PI / 2; liner.position.set((x0 + x1) / 2, 0.006, (z0 + z1) / 2); staticRoot.add(liner);
+    var h = 0.45, t = 0.6;
+    function wall(cx, cz, w, d) { box(w, h, d, MAT.berm, cx, h / 2, cz); }
+    wall((x0 + x1) / 2, z0, x1 - x0 + t, t);
+    wall((x0 + x1) / 2, z1, x1 - x0 + t, t);
+    wall(x0, (z0 + z1) / 2, t, z1 - z0 + t);
+    wall(x1, (z0 + z1) / 2, t, z1 - z0 + t);
+    staticObjects.push({ id: 'containment', type: 'containment_berm', name: 'Lined Containment Area', position: [(x0 + x1) / 2, 0, (z0 + z1) / 2], rotationY: 0,
+      dimensions: { width: x1 - x0, depth: z1 - z0, bermHeight: h }, colors: { liner: COLORS.epdmBlack, berm: COLORS.berm } });
+  })();
+
+  // =====================================================================
+  // 7. WELLHEAD / FRAC TREE (entity type "wellhead")
+  // =====================================================================
+  var labelCache = {};
+  function labelTexture(text) {
+    if (labelCache[text]) return labelCache[text];
+    var c = makeCanvas(512, 128), g = c.getContext('2d');
+    g.fillStyle = 'rgba(21,73,159,0.92)';
+    roundRect(g, 4, 4, 504, 120, 26); g.fill();
+    g.lineWidth = 6; g.strokeStyle = '#ffffff'; roundRect(g, 4, 4, 504, 120, 26); g.stroke();
+    g.fillStyle = '#ffffff'; g.font = '900 76px Arial, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(text, 256, 68, 480);
+    var t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding;
+    labelCache[text] = t;
+    return t;
+  }
+  function roundRect(g, x, y, w, h, r) {
+    g.beginPath(); g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+    g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+    g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+  }
+  var labelsVisible = true;
+
+  // gate valve: body + bonnet + stem + handwheel. Handwheel axis along local +X (for wing) – group rotated by caller.
+  // Built along local Y? We'll build valve with flow axis along X and handwheel on +Y? Simpler: valve flow axis = local X,
+  // stem/handwheel pointing up (+Y) for master valves; for wing valves the wheel faces outward horizontally.
+  function makeHandwheel(radius, mat, valveId) {
+    var wheel = new THREE.Group();
+    var rim = new THREE.Mesh(sharedGeo('rim' + radius, function () { return new THREE.TorusGeometry(radius, radius * 0.11, 8, 28); }), mat);
+    wheel.add(rim);
+    for (var i = 0; i < 4; i++) {
+      var spoke = new THREE.Mesh(sharedGeo('spoke' + radius, function () { return new THREE.BoxGeometry(radius * 2, radius * 0.12, radius * 0.09); }), mat);
+      spoke.rotation.z = i * Math.PI / 4;
+      wheel.add(spoke);
+    }
+    var hub = new THREE.Mesh(sharedGeo('hub' + radius, function () { return new THREE.CylinderGeometry(radius * 0.22, radius * 0.22, radius * 0.3, 12); }), MAT.steelDark);
+    hub.rotation.x = Math.PI / 2;
+    wheel.add(hub);
+    // invisible larger hit target for easy finger tapping
+    var hit = new THREE.Mesh(sharedGeo('hit' + radius, function () { return new THREE.CylinderGeometry(radius * 1.25, radius * 1.25, radius * 0.5, 12); }),
+      new THREE.MeshBasicMaterial({ visible: false }));
+    hit.rotation.x = Math.PI / 2;
+    wheel.add(hit);
+    wheel.traverse(function (o) { o.userData.valve = valveId; });
+    wheel.userData.valve = valveId;
+    return wheel;
+  }
+
+  function buildWellhead(e) {
+    var root = new THREE.Group();
+    root.name = e.id;
+    var S = MAT.steel;
+
+    // cellar ring at grade (steel culvert ring), bottom sits at Y=0
+    var cellar = new THREE.Mesh(sharedGeo('cellar', function () {
+      return new THREE.CylinderGeometry(1.25, 1.25, 0.3, 32, 1, true);
+    }), MAT.steelDark);
+    cellar.position.y = 0.0; // ring extends 0.15 below and above? -> fix below
+    cellar.position.y = -0.0;
+    // use a ring that starts at grade: shift so bottom is at -0.25 (below grade) and top lip at +0.05
+    cellar.position.y = -0.10;
+    root.add(cellar);
+    var cellarLip = new THREE.Mesh(sharedGeo('cellarLip', function () { return new THREE.TorusGeometry(1.25, 0.05, 6, 32); }), MAT.steel);
+    cellarLip.rotation.x = Math.PI / 2; cellarLip.position.y = 0.05; root.add(cellarLip);
+    var cellarFloor = new THREE.Mesh(sharedGeo('cellarFloor', function () { return new THREE.CircleGeometry(1.24, 32); }), MAT.concrete);
+    cellarFloor.rotation.x = -Math.PI / 2; cellarFloor.position.y = -0.22; root.add(cellarFloor);
+
+    // casing head / base flange
+    var casing = new THREE.Mesh(sharedGeo('casing', function () { return cyl(0.2, 0.22, 0.6, 20); }), S);
+    casing.position.y = 0.08; root.add(casing);
+    var baseFlange = new THREE.Mesh(sharedGeo('baseFlange', function () { return cyl(0.42, 0.42, 0.12, 24); }), S);
+    baseFlange.position.y = 0.36; root.add(baseFlange);
+    var head = new THREE.Mesh(sharedGeo('head', function () { return cyl(0.3, 0.34, 0.55, 20); }), S);
+    head.position.y = 0.69; root.add(head);
+
+    // vertical stack parts helper
+    function stack(y0, h, r, mat, key) {
+      var m = new THREE.Mesh(sharedGeo(key, function () { return cyl(r, r, h, 20); }), mat || S);
+      m.position.y = y0 + h / 2; root.add(m); return m;
+    }
+    function flange(y, r, key) {
+      var m = new THREE.Mesh(sharedGeo(key, function () { return cyl(r, r, 0.09, 24); }), S);
+      m.position.y = y; root.add(m); return m;
+    }
+
+    var valves = {};
+    // --- lower master valve (vertical gate valve, handwheel on +X side? master wheels usually on side)
+    flange(1.0, 0.3, 'fl03');
+    var lmv = new THREE.Mesh(sharedGeo('masterBody', function () { return new THREE.BoxGeometry(0.42, 0.62, 0.42); }), S);
+    lmv.position.y = 1.36; root.add(lmv);
+    flange(1.72, 0.3, 'fl03');
+    // upper master valve
+    var umv = new THREE.Mesh(sharedGeo('masterBody', function () { return new THREE.BoxGeometry(0.42, 0.62, 0.42); }), S);
+    umv.position.y = 2.08; root.add(umv);
+    flange(2.44, 0.3, 'fl03');
+
+    // master valve handwheels: horizontal stem out to -Z side
+    function sideWheel(y, valveId, mat, radius) {
+      var bonnet = new THREE.Mesh(sharedGeo('bonnet', function () { return cyl(0.15, 0.2, 0.28, 16); }), S);
+      bonnet.rotation.x = Math.PI / 2; bonnet.position.set(0, y, -0.34); root.add(bonnet);
+      var stem = new THREE.Mesh(sharedGeo('stem', function () { return cyl(0.035, 0.035, 0.36, 10); }), MAT.stainless);
+      stem.rotation.x = Math.PI / 2; stem.position.set(0, y, -0.62); root.add(stem);
+      var wheel = makeHandwheel(radius, mat, valveId);
+      wheel.position.set(0, y, -0.82);
+      root.add(wheel);
+      valves[valveId] = wheel;
+    }
+    sideWheel(1.36, 'lowerMaster', MAT.wheelRed, 0.3);
+    sideWheel(2.08, 'upperMaster', MAT.wheelBlue, 0.3);
+
+    // frac head / goat head spool with two wing outlets
+    stack(2.49, 0.7, 0.22, S, 'fracHead');
+    flange(2.52, 0.3, 'fl03');
+    flange(3.16, 0.3, 'fl03');
+
+    // wing valves (left -X and right +X), flow axis along X, handwheels facing outward along X
+    function wing(side, valveId, mat) {
+      var y = 2.84;
+      var outlet = new THREE.Mesh(sharedGeo('wingOutlet', function () { return cyl(0.11, 0.11, 0.4, 16); }), S);
+      outlet.rotation.z = Math.PI / 2; outlet.position.set(side * 0.4, y, 0); root.add(outlet);
+      var fl1 = new THREE.Mesh(sharedGeo('wingFl', function () { return cyl(0.21, 0.21, 0.07, 20); }), S);
+      fl1.rotation.z = Math.PI / 2; fl1.position.set(side * 0.6, y, 0); root.add(fl1);
+      var body = new THREE.Mesh(sharedGeo('wingBody', function () { return new THREE.BoxGeometry(0.5, 0.38, 0.38); }), S);
+      body.position.set(side * 0.88, y, 0); root.add(body);
+      var fl2 = new THREE.Mesh(sharedGeo('wingFl', function () { return cyl(0.21, 0.21, 0.07, 20); }), S);
+      fl2.rotation.z = Math.PI / 2; fl2.position.set(side * 1.16, y, 0); root.add(fl2);
+      // 1502-style wing connection / bull plug end
+      var end = new THREE.Mesh(sharedGeo('wingEnd', function () { return cyl(0.1, 0.1, 0.22, 16); }), MAT.stainless);
+      end.rotation.z = Math.PI / 2; end.position.set(side * 1.3, y, 0); root.add(end);
+      var plug = new THREE.Mesh(sharedGeo('wingPlug', function () { return cyl(0.13, 0.11, 0.08, 6); }), MAT.steelDark);
+      plug.rotation.z = Math.PI / 2; plug.position.set(side * 1.44, y, 0); root.add(plug);
+      // bonnet + stem + handwheel on top of wing valve
+      var bonnet = new THREE.Mesh(sharedGeo('wingBonnet', function () { return cyl(0.12, 0.15, 0.22, 16); }), S);
+      bonnet.position.set(side * 0.88, y + 0.3, 0); root.add(bonnet);
+      var stem = new THREE.Mesh(sharedGeo('wingStem', function () { return cyl(0.03, 0.03, 0.25, 10); }), MAT.stainless);
+      stem.position.set(side * 0.88, y + 0.52, 0); root.add(stem);
+      var wheel = makeHandwheel(0.26, mat, valveId);
+      wheel.rotation.x = Math.PI / 2; // lie flat, axis vertical
+      wheel.position.set(side * 0.88, y + 0.66, 0);
+      root.add(wheel);
+      valves[valveId] = wheel;
+    }
+    wing(-1, 'wingLeft', MAT.wheelRed, 0);
+    wing(1, 'wingRight', MAT.wheelBlue, 0);
+
+    // swab valve + tree cap
+    var swab = new THREE.Mesh(sharedGeo('swabBody', function () { return new THREE.BoxGeometry(0.36, 0.5, 0.36); }), S);
+    swab.position.y = 3.45; root.add(swab);
+    flange(3.74, 0.28, 'fl028');
+    sideWheelTop();
+    function sideWheelTop() {
+      var y = 3.45;
+      var bonnet = new THREE.Mesh(sharedGeo('bonnet', function () { return cyl(0.15, 0.2, 0.28, 16); }), S);
+      bonnet.rotation.x = Math.PI / 2; bonnet.position.set(0, y, -0.31); root.add(bonnet);
+      var stem = new THREE.Mesh(sharedGeo('stemS', function () { return cyl(0.035, 0.035, 0.3, 10); }), MAT.stainless);
+      stem.rotation.x = Math.PI / 2; stem.position.set(0, y, -0.58); root.add(stem);
+      var wheel = makeHandwheel(0.28, MAT.wheelRed, 'swab');
+      wheel.position.set(0, y, -0.75);
+      root.add(wheel);
+      valves['swab'] = wheel;
+    }
+    var adapter = stack(3.79, 0.22, 0.17, S, 'adapter');
+    var cap = new THREE.Mesh(sharedGeo('treeCap', function () { return cyl(0.2, 0.2, 0.2, 20); }), MAT.bjBlue);
+    cap.position.y = 4.11; root.add(cap);
+    var capTop = new THREE.Mesh(sharedGeo('treeCapTop', function () { return new THREE.SphereGeometry(0.2, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2); }), MAT.bjBlue);
+    capTop.position.y = 4.21; root.add(capTop);
+
+    // gauge flange on +Z of frac head
+    var gaugeNeck = new THREE.Mesh(sharedGeo('gaugeNeck', function () { return cyl(0.04, 0.04, 0.2, 8); }), MAT.stainless);
+    gaugeNeck.rotation.x = Math.PI / 2; gaugeNeck.position.set(0.0, 2.84, 0.3); root.add(gaugeNeck);
+
+    // selection ring
+    var ring = new THREE.Mesh(sharedGeo('selRing', function () { return new THREE.RingGeometry(1.6, 1.85, 40); }), MAT.selectRing);
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; ring.visible = false; ring.name = 'selection_ring';
+    root.add(ring);
+
+    // label sprite
+    var sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture(e.name), depthTest: true, transparent: true }));
+    sprite.scale.set(4.0, 1.0, 1);
+    sprite.position.set(0, 5.2, 0);
+    sprite.name = 'label';
+    sprite.visible = labelsVisible;
+    root.add(sprite);
+
+    root.userData.valves = valves;
+    root.userData.ring = ring;
+    root.userData.label = sprite;
+    applyValveStates(root, e.state.valves);
+    return root;
+  }
+
+  var VALVE_NAMES = { lowerMaster: 'Lower Master', upperMaster: 'Upper Master', wingLeft: 'Left Wing', wingRight: 'Right Wing', swab: 'Swab' };
+
+  function applyValveStates(root, states) {
+    var valves = root.userData.valves || {};
+    Object.keys(valves).forEach(function (k) {
+      var open = !!(states && states[k]);
+      var wheel = valves[k];
+      // closed = 0°, open = rotated 90° (quarter visual of several turns)
+      wheel.userData.targetSpin = open ? Math.PI * 1.5 : 0;
+      if (wheel.userData.spin === undefined) { wheel.userData.spin = wheel.userData.targetSpin; wheel.rotation.z = wheel.userData.spin; }
+      wheel.userData.open = open;
+    });
+  }
+
+  Registry.registerType('wellhead', {
+    label: 'Well',
+    category: 'wellheads',
+    movable: true,
+    footprint: { length: 3.0, width: 3.0 },
+    defaultState: { valves: { lowerMaster: false, upperMaster: false, wingLeft: false, wingRight: false, swab: false } },
+    build: buildWellhead,
+    afterAdd: function (e) { updateLabel(e); }
+  });
+
+  function updateLabel(e) {
+    var sp = e.obj.userData.label;
+    if (!sp) return;
+    var old = sp.material.map;
+    sp.material.map = labelTexture(e.name);
+    sp.material.needsUpdate = true;
+    sp.visible = labelsVisible;
+  }
+
+  // =====================================================================
+  // 8. APP STATE
+  // =====================================================================
+  var state = {
+    phase: 1,
+    placing: false,
+    snap: true,
+    selectedId: null,
+    wellCounter: 0
+  };
+
+  function wells() { return Registry.list('wellhead'); }
+  function selected() { return state.selectedId ? Registry.entities[state.selectedId] : null; }
+
+  function nextWellName() {
+    var n = 1, names = {};
+    wells().forEach(function (w) { names[w.name] = true; });
+    while (names['Well ' + n + 'H']) n++;
+    return 'Well ' + n + 'H';
+  }
+
+  function setSelected(id) {
+    if (state.selectedId && Registry.entities[state.selectedId]) Registry.entities[state.selectedId].obj.userData.ring.visible = false;
+    state.selectedId = id && Registry.entities[id] ? id : null;
+    var e = selected();
+    if (e) e.obj.userData.ring.visible = true;
+    updateSelRow();
+  }
+
+  // =====================================================================
+  // 9. CAMERA + LIGHTWEIGHT TOUCH ORBIT CONTROLS
+  // =====================================================================
+  var controls = {
+    target: new THREE.Vector3(0, 0, 0),
+    radius: 150, theta: 0.0, phi: 0.35,
+    goal: null, // {target, radius, theta, phi}
+    minRadius: 3, maxRadius: 600, minPhi: 0.02, maxPhi: Math.PI / 2 - 0.05,
+    apply: function () {
+      var sp = Math.sin(this.phi), cp = Math.cos(this.phi);
+      camera.position.set(
+        this.target.x + this.radius * sp * Math.sin(this.theta),
+        this.target.y + this.radius * cp,
+        this.target.z + this.radius * sp * Math.cos(this.theta)
+      );
+      camera.lookAt(this.target);
+    },
+    flyTo: function (target, radius, theta, phi) {
+      // choose nearest theta wrap
+      var d = theta - this.theta;
+      while (d > Math.PI) { theta -= Math.PI * 2; d -= Math.PI * 2; }
+      while (d < -Math.PI) { theta += Math.PI * 2; d += Math.PI * 2; }
+      this.goal = { target: target.clone(), radius: radius, theta: theta, phi: phi };
+    },
+    update: function (dt) {
+      if (!this.goal) return;
+      var k = 1 - Math.exp(-dt * 7);
+      this.target.lerp(this.goal.target, k);
+      this.radius += (this.goal.radius - this.radius) * k;
+      this.theta += (this.goal.theta - this.theta) * k;
+      this.phi += (this.goal.phi - this.phi) * k;
+      if (this.target.distanceTo(this.goal.target) < 0.02 && Math.abs(this.goal.radius - this.radius) < 0.05 &&
+          Math.abs(this.goal.theta - this.theta) < 0.002 && Math.abs(this.goal.phi - this.phi) < 0.002) {
+        this.target.copy(this.goal.target); this.radius = this.goal.radius; this.theta = this.goal.theta; this.phi = this.goal.phi;
+        this.goal = null;
+      }
+    },
+    clamp: function () {
+      this.phi = Math.max(this.minPhi, Math.min(this.maxPhi, this.phi));
+      this.radius = Math.max(this.minRadius, Math.min(this.maxRadius, this.radius));
+      this.target.x = Math.max(-250, Math.min(250, this.target.x));
+      this.target.z = Math.max(-250, Math.min(250, this.target.z));
+      this.target.y = Math.max(0, Math.min(30, this.target.y));
+    },
+    rotate: function (dx, dy) {
+      this.goal = null;
+      this.theta -= dx * 0.006;
+      this.phi -= dy * 0.006;
+      this.clamp();
+    },
+    pan: function (dx, dy) {
+      this.goal = null;
+      var h = window.innerHeight;
+      var dist = this.radius * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 2 / h;
+      // screen right vector on ground
+      var right = new THREE.Vector3(Math.cos(this.theta), 0, -Math.sin(this.theta));
+      var fwd = new THREE.Vector3(-Math.sin(this.theta), 0, -Math.cos(this.theta));
+      var fScale = 1 / Math.max(0.25, Math.cos(this.phi));
+      this.target.addScaledVector(right, -dx * dist);
+      this.target.addScaledVector(fwd, -dy * dist * fScale);
+      this.clamp();
+    },
+    zoom: function (factor) {
+      this.goal = null;
+      this.radius *= factor;
+      this.clamp();
+    }
+  };
+
+  function fitOverheadRadius() {
+    var vfov = THREE.MathUtils.degToRad(camera.fov);
+    var aspect = camera.aspect;
+    var needH = 120, needW = 160;
+    var rH = (needH / 2) / Math.tan(vfov / 2);
+    var rW = (needW / 2) / (Math.tan(vfov / 2) * aspect);
+    return Math.max(rH, rW) * 1.08;
+  }
+
+  function preset(name) {
+    var e;
+    if (name === 'overhead') {
+      controls.flyTo(new THREE.Vector3(0, 0, 12), fitOverheadRadius(), 0, 0.025);
+    } else if (name === 'entrance') {
+      controls.flyTo(new THREE.Vector3(0, 1, 30), 95, 0, 1.32);
+    } else if (name === 'corner') {
+      controls.flyTo(new THREE.Vector3(0, 0, 0), 165, Math.PI * 0.78, 0.95);
+    } else if (name === 'wellhead') {
+      e = selected() || wells()[0];
+      if (!e) { toast('No wellheads yet. Tap "+ Add Wellhead" first.'); return; }
+      setSelected(e.id);
+      var ry = THREE.MathUtils.degToRad(e.rotationY);
+      controls.flyTo(new THREE.Vector3(e.position[0], 2.2, e.position[2]), 11, ry + Math.PI * 0.85, 1.25);
+    }
+  }
+
+  // =====================================================================
+  // 10. PICKING
+  // =====================================================================
+  var raycaster = new THREE.Raycaster();
+  var ndc = new THREE.Vector2();
+  var groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  function setRay(cx, cy) {
+    var r = glCanvas.getBoundingClientRect();
+    ndc.x = ((cx - r.left) / r.width) * 2 - 1;
+    ndc.y = -((cy - r.top) / r.height) * 2 + 1;
+    raycaster.setFromCamera(ndc, camera);
+  }
+  function groundPoint(cx, cy, out) {
+    setRay(cx, cy);
+    out = out || new THREE.Vector3();
+    return raycaster.ray.intersectPlane(groundPlane, out);
+  }
+  function pickEntity(cx, cy) {
+    setRay(cx, cy);
+    var objs = wells().map(function (w) { return w.obj; });
+    var hits = raycaster.intersectObjects(objs, true);
+    for (var i = 0; i < hits.length; i++) {
+      var o = hits[i].object;
+      if (o.isSprite) continue;
+      var valve = null, p = o;
+      while (p) { if (p.userData && p.userData.valve) { valve = p.userData.valve; break; } p = p.parent; }
+      return { id: o.userData.entityId, valve: valve };
+    }
+    // generous finger tolerance: nearest well within ~28 px of its screen position
+    var best = null, bestD = 30;
+    wells().forEach(function (w) {
+      var v = new THREE.Vector3(w.position[0], 1.5, w.position[2]).project(camera);
+      if (v.z > 1) return;
+      var r = glCanvas.getBoundingClientRect();
+      var sx = r.left + (v.x + 1) / 2 * r.width, sy = r.top + (1 - v.y) / 2 * r.height;
+      var d = Math.hypot(sx - cx, sy - cy);
+      if (d < bestD) { bestD = d; best = w; }
+    });
+    return best ? { id: best.id, valve: null } : null;
+  }
+
+  function snapCoord(v) { return state.snap ? Math.round(v / LEASE.wellSpacing) * LEASE.wellSpacing : Math.round(v * 10) / 10; }
+  function clampToPad(x, z) {
+    return [Math.max(-PAD_HX + 2, Math.min(PAD_HX - 2, x)), Math.max(-PAD_HZ + 2, Math.min(PAD_HZ - 2, z))];
+  }
+  function onPad(x, z) { return Math.abs(x) <= PAD_HX && Math.abs(z) <= PAD_HZ; }
+
+  // default placement suggestion: next free 10 m slot along a row
+  function suggestSpot() {
+    var ws = wells();
+    if (!ws.length) return [0, -10];
+    var last = ws[ws.length - 1];
+    var x = last.position[0] + LEASE.wellSpacing, z = last.position[2];
+    if (x > PAD_HX - 4) { x = ws[0].position[0]; z = z + LEASE.wellSpacing; }
+    return clampToPad(x, z);
+  }
+
+  // =====================================================================
+  // 11. POINTER / TOUCH HANDLING
+  // =====================================================================
+  var pointers = {};
+  var gesture = null; // {mode, startX, startY, moved, id, valve, lastX, lastY, pinchDist, midX, midY, dragOffset}
+
+  function pointerCount() { return Object.keys(pointers).length; }
+  function pointerList() { return Object.keys(pointers).map(function (k) { return pointers[k]; }); }
+
+  glCanvas.addEventListener('pointerdown', function (ev) {
+    ev.preventDefault();
+    try { glCanvas.setPointerCapture(ev.pointerId); } catch (e) {}
+    pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+    var n = pointerCount();
+    if (n === 1) {
+      var hit = state.placing ? null : pickEntity(ev.clientX, ev.clientY);
+      gesture = { mode: 'tap', startX: ev.clientX, startY: ev.clientY, lastX: ev.clientX, lastY: ev.clientY, moved: false,
+        hit: hit, button: ev.button, multi: false };
+      if (hit && hit.id === state.selectedId && !hit.valve) {
+        // potential drag-move of selected well; decide after movement
+        gesture.canDragWell = true;
+        var gp = groundPoint(ev.clientX, ev.clientY);
+        var e = selected();
+        gesture.dragOffset = gp ? [e.position[0] - gp.x, e.position[2] - gp.z] : [0, 0];
+      }
+    } else if (n === 2) {
+      var pl = pointerList();
+      gesture = gesture || {};
+      gesture.multi = true; gesture.moved = true;
+      gesture.pinchDist = Math.hypot(pl[0].x - pl[1].x, pl[0].y - pl[1].y);
+      gesture.midX = (pl[0].x + pl[1].x) / 2; gesture.midY = (pl[0].y + pl[1].y) / 2;
+      if (gesture.mode === 'dragWell') endWellDrag();
+      gesture.mode = 'pinch';
+    }
+  }, { passive: false });
+
+  glCanvas.addEventListener('pointermove', function (ev) {
+    if (!pointers[ev.pointerId] || !gesture) return;
+    ev.preventDefault();
+    pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+    var n = pointerCount();
+    if (n >= 2) {
+      var pl = pointerList();
+      var d = Math.hypot(pl[0].x - pl[1].x, pl[0].y - pl[1].y);
+      var mx = (pl[0].x + pl[1].x) / 2, my = (pl[0].y + pl[1].y) / 2;
+      if (gesture.pinchDist > 0 && d > 0) controls.zoom(gesture.pinchDist / d);
+      controls.pan(mx - gesture.midX, my - gesture.midY);
+      gesture.pinchDist = d; gesture.midX = mx; gesture.midY = my;
+      return;
+    }
+    var dx = ev.clientX - gesture.lastX, dy = ev.clientY - gesture.lastY;
+    var total = Math.hypot(ev.clientX - gesture.startX, ev.clientY - gesture.startY);
+    if (!gesture.moved && total > 7) {
+      gesture.moved = true;
+      if (gesture.canDragWell) { gesture.mode = 'dragWell'; }
+      else if (gesture.button === 2 || ev.shiftKey) { gesture.mode = 'pan'; }
+      else { gesture.mode = 'orbit'; }
+    }
+    if (gesture.mode === 'orbit') controls.rotate(dx, dy);
+    else if (gesture.mode === 'pan') controls.pan(dx, dy);
+    else if (gesture.mode === 'dragWell') {
+      var gp = groundPoint(ev.clientX, ev.clientY);
+      var e = selected();
+      if (gp && e) {
+        var c = clampToPad(snapCoord(gp.x + gesture.dragOffset[0]), snapCoord(gp.z + gesture.dragOffset[1]));
+        e.position[0] = c[0]; e.position[2] = c[1];
+        Registry.sync(e);
+        updateSelRow();
+      }
+    }
+    gesture.lastX = ev.clientX; gesture.lastY = ev.clientY;
+  }, { passive: false });
+
+  function endWellDrag() { scheduleSave(); }
+
+  function pointerUp(ev) {
+    if (!pointers[ev.pointerId]) return;
+    delete pointers[ev.pointerId];
+    if (!gesture) return;
+    if (pointerCount() > 0) { return; }
+    var g = gesture; gesture = null;
+    if (g.mode === 'dragWell') { endWellDrag(); return; }
+    if (g.moved || g.multi || ev.type === 'pointercancel') return;
+    handleTap(ev.clientX, ev.clientY, g.hit);
+  }
+  glCanvas.addEventListener('pointerup', pointerUp);
+  glCanvas.addEventListener('pointercancel', pointerUp);
+  glCanvas.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+  glCanvas.addEventListener('wheel', function (ev) {
+    ev.preventDefault();
+    controls.zoom(Math.exp(ev.deltaY * 0.0012));
+  }, { passive: false });
+
+  function handleTap(cx, cy, hit) {
+    if (state.placing) {
+      var gp = groundPoint(cx, cy);
+      if (!gp || !onPad(gp.x, gp.z)) { toast('Tap inside the lease pad to place a wellhead.', true); return; }
+      var c = clampToPad(snapCoord(gp.x), snapCoord(gp.z));
+      var e = addWellhead(c[0], c[1]);
+      setPlacing(false);
+      setSelected(e.id);
+      toast(e.name + ' placed at X ' + c[0].toFixed(1) + ' m, Z ' + c[1].toFixed(1) + ' m');
+      return;
+    }
+    if (hit) {
+      var ent = Registry.entities[hit.id];
+      if (hit.valve && state.selectedId === hit.id) {
+        toggleValve(ent, hit.valve);
+        return;
+      }
+      setSelected(hit.id);
+      if (hit.valve) toggleValve(ent, hit.valve);
+      return;
+    }
+    setSelected(null);
+  }
+
+  function toggleValve(e, valveId) {
+    if (!e.state.valves) e.state.valves = {};
+    e.state.valves[valveId] = !e.state.valves[valveId];
+    applyValveStates(e.obj, e.state.valves);
+    toast(e.name + ' • ' + (VALVE_NAMES[valveId] || valveId) + ' valve ' + (e.state.valves[valveId] ? 'OPEN' : 'CLOSED'));
+    scheduleSave();
+  }
+
+  function addWellhead(x, z, opts) {
+    opts = opts || {};
+    var e = Registry.add('wellhead', { id: opts.id, name: opts.name || nextWellName(), position: [x, 0, z], rotationY: opts.rotationY || 0, state: opts.state });
+    updateStatus();
+    scheduleSave();
+    return e;
+  }
+
+  // =====================================================================
+  // 12. UI
+  // =====================================================================
+  var $ = function (id) { return document.getElementById(id); };
+  var toastTimer = null;
+  function toast(msg, err) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.classList.toggle('err', !!err);
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2400);
+  }
+  function updateStatus() {
+    $('status-pill').textContent = 'Phase 1 • ' + wells().length + (wells().length === 1 ? ' well' : ' wells');
+  }
+  function updateSelRow() {
+    var e = selected();
+    $('sel-row').classList.toggle('hidden', !e);
+    if (e) $('sel-title').textContent = e.name + '  (X ' + e.position[0].toFixed(1) + ', Z ' + e.position[2].toFixed(1) + ', ' + Math.round(e.rotationY) + '°)';
+  }
+  function setPlacing(on) {
+    state.placing = on;
+    $('btn-add').classList.toggle('armed', on);
+    $('btn-add').textContent = on ? 'Cancel Placing' : '+ Add Wellhead';
+    $('hint').classList.toggle('show', on);
+    glCanvas.classList.toggle('placing', on);
+    if (on) {
+      setSelected(null);
+      var sp = suggestSpot();
+      $('hint').textContent = 'Tap on the pad to place a wellhead (next suggested: X ' + sp[0] + ', Z ' + sp[1] + ')';
+    }
+  }
+
+  $('btn-add').addEventListener('click', function () { setPlacing(!state.placing); });
+  $('btn-snap').addEventListener('click', function () {
+    state.snap = !state.snap;
+    this.classList.toggle('on', state.snap);
+    this.textContent = 'Snap 10 m: ' + (state.snap ? 'ON' : 'OFF');
+    gridHelper.visible = state.snap;
+    scheduleSave();
+  });
+  $('btn-labels').addEventListener('click', function () {
+    labelsVisible = !labelsVisible;
+    this.classList.toggle('on', labelsVisible);
+    this.textContent = 'Labels: ' + (labelsVisible ? 'ON' : 'OFF');
+    wells().forEach(function (w) { if (w.obj.userData.label) w.obj.userData.label.visible = labelsVisible; });
+    scheduleSave();
+  });
+  $('btn-wells').addEventListener('click', function () {
+    var ws = wells();
+    if (!ws.length) { toast('No wellheads yet.'); return; }
+    var idx = ws.findIndex(function (w) { return w.id === state.selectedId; });
+    var nxt = ws[(idx + 1) % ws.length];
+    setSelected(nxt.id);
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('#view-bar .btn'), function (b) {
+    b.addEventListener('click', function () { preset(b.getAttribute('data-view')); });
+  });
+
+  function rotateSelected(deg) {
+    var e = selected(); if (!e) return;
+    e.rotationY = ((e.rotationY + deg) % 360 + 360) % 360;
+    Registry.sync(e); updateSelRow(); scheduleSave();
+  }
+  $('btn-rot-l').addEventListener('click', function () { rotateSelected(-15); });
+  $('btn-rot-r').addEventListener('click', function () { rotateSelected(15); });
+  $('btn-focus').addEventListener('click', function () { preset('wellhead'); });
+  $('btn-deselect').addEventListener('click', function () { setSelected(null); });
+  $('btn-delete').addEventListener('click', function () {
+    var e = selected(); if (!e) return;
+    var nm = e.name;
+    setSelected(null);
+    Registry.remove(e.id);
+    updateStatus(); scheduleSave();
+    toast(nm + ' deleted');
+  });
+  $('btn-rename').addEventListener('click', function () {
+    var e = selected(); if (!e) return;
+    var inp = $('name-input');
+    if (inp.classList.contains('hidden')) {
+      inp.value = e.name; inp.classList.remove('hidden'); $('sel-title').classList.add('hidden');
+      inp.focus(); inp.select();
+      this.textContent = 'Save';
+    } else {
+      commitRename();
+    }
+  });
+  function commitRename() {
+    var e = selected(); var inp = $('name-input');
+    if (e) {
+      var v = inp.value.trim();
+      if (v) { e.name = v; updateLabel(e); scheduleSave(); }
+    }
+    inp.classList.add('hidden'); $('sel-title').classList.remove('hidden');
+    $('btn-rename').textContent = 'Rename';
+    updateSelRow();
+  }
+  $('name-input').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { commitRename(); ev.target.blur(); } });
+  $('name-input').addEventListener('blur', function () { if (!this.classList.contains('hidden')) commitRename(); });
+
+  $('btn-clear').addEventListener('click', function () {
+    if (!wells().length) { toast('Lease already has no wellheads.'); return; }
+    if (!window.confirm('Remove all wellheads from the lease?')) return;
+    setSelected(null);
+    Registry.clearMovable();
+    updateStatus(); scheduleSave();
+    toast('All wellheads cleared');
+  });
+
+  // =====================================================================
+  // 13. EXPORT / IMPORT / AUTOSAVE  (schema: bj-frac-lease-map v1.0)
+  // =====================================================================
+  function r3(v) { return Math.round(v * 1000) / 1000; }
+  function buildExport() {
+    var objs = [];
+    staticObjects.forEach(function (s) {
+      objs.push({ id: s.id, type: s.type, category: 'static', name: s.name, movable: false,
+        position: { x: r3(s.position[0]), y: r3(s.position[1]), z: r3(s.position[2]) },
+        rotationDeg: { x: 0, y: s.rotationY || 0, z: 0 },
+        dimensions: s.dimensions, colors: s.colors });
+    });
+    Registry.list().forEach(function (e) {
+      var def = Registry.types[e.type];
+      var o = {
+        id: e.id, type: e.type, category: def.category, name: e.name, movable: !!def.movable,
+        position: { x: r3(e.position[0]), y: 0, z: r3(e.position[2]) },
+        rotationDeg: { x: 0, y: r3(e.rotationY), z: 0 },
+        dimensions: def.footprint ? { footprintLength: def.footprint.length, footprintWidth: def.footprint.width, height: e.type === 'wellhead' ? 4.41 : undefined } : undefined,
+        colors: e.type === 'wellhead' ? { steel: COLORS.brushedSteel, treeCap: COLORS.bjBlue, handwheels: [COLORS.handwheelRed, COLORS.handwheelBlue], cellar: '#4b5159' } : undefined,
+        state: JSON.parse(JSON.stringify(e.state))
+      };
+      objs.push(o);
+    });
+    return {
+      format: 'bj-frac-lease-map',
+      version: '1.0',
+      generator: 'lease_map.html (Phase 1)',
+      exportedAt: new Date().toISOString(),
+      units: { length: 'meter', angle: 'degree', scale: '1:1 (1 unit = 1 meter)' },
+      coordinateSystem: { up: '+Y', east: '+X', south: '+Z', origin: 'lease pad center', gradeY: 0.0,
+        note: 'Positions are object origins at grade. Y of the pad surface is 0.000 m.' },
+      phase: state.phase,
+      lease: {
+        name: LEASE.name,
+        pad: { width: LEASE.pad.width, depth: LEASE.pad.depth, center: { x: 0, y: 0, z: 0 }, surfaceY: 0.0,
+          bounds: { minX: -PAD_HX, maxX: PAD_HX, minZ: -PAD_HZ, maxZ: PAD_HZ } },
+        entrance: { x: LEASE.entrance.x, z: LEASE.entrance.z, roadWidth: LEASE.leaseRoad.width },
+        wellSpacing: LEASE.wellSpacing
+      },
+      colors: COLORS,
+      settings: { snap: state.snap, labels: labelsVisible },
+      objects: objs,
+      // convenience lists for downstream simulators (e.g. titan_trailer_simulator.html)
+      wellheads: objs.filter(function (o) { return o.type === 'wellhead'; }),
+      units: objs.filter(function (o) { return o.category === 'units'; })
+    };
+  }
+
+  function downloadJSON(data) {
+    var text = JSON.stringify(data, null, 2);
+    var name = 'frac_lease_map_' + new Date().toISOString().slice(0, 10) + '.json';
+    try {
+      var blob = new Blob([text], { type: 'application/json' });
+      var file = null;
+      try { file = new File([blob], name, { type: 'application/json' }); } catch (e) {}
+      if (file && navigator.canShare && navigator.share && navigator.canShare({ files: [file] }) && isMobile) {
+        navigator.share({ files: [file], title: name }).then(function () { toast('Layout exported'); }, function () { fallbackDownload(blob, name, text); });
+        return;
+      }
+      fallbackDownload(blob, name, text);
+    } catch (err) {
+      showJSONModal(text);
+    }
+  }
+  function fallbackDownload(blob, name, text) {
+    try {
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url; a.download = name; a.rel = 'noopener';
+      document.body.appendChild(a); a.click();
+      setTimeout(function () { document.body.removeChild(a); URL.revokeObjectURL(url); }, 1500);
+      toast('Exported ' + name);
+      // iOS sometimes ignores download attribute; also offer the text view
+      if (isMobile) setTimeout(function () { showJSONModal(text); }, 400);
+    } catch (err) { showJSONModal(text); }
+  }
+  function showJSONModal(text) { $('json-text').value = text; $('json-modal').classList.add('open'); }
+  $('btn-close-json').addEventListener('click', function () { $('json-modal').classList.remove('open'); });
+  $('btn-copy-json').addEventListener('click', function () {
+    var ta = $('json-text'); ta.select(); ta.setSelectionRange(0, ta.value.length);
+    var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(ta.value).then(function () { toast('JSON copied'); }, function () {});
+    else if (ok) toast('JSON copied');
+  });
+
+  $('btn-export').addEventListener('click', function () { downloadJSON(buildExport()); });
+  $('btn-import').addEventListener('click', function () { $('import-file').click(); });
+  $('import-file').addEventListener('change', function (ev) {
+    var f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var data = JSON.parse(reader.result);
+        var n = importLayout(data);
+        toast('Imported ' + n + ' wellhead' + (n === 1 ? '' : 's'));
+      } catch (err) {
+        toast('Import failed: ' + (err && err.message ? err.message : 'invalid file'), true);
+      }
+      ev.target.value = '';
+    };
+    reader.readAsText(f);
+  });
+
+  function readPos(o) {
+    var p = o.position;
+    if (Array.isArray(p)) return [Number(p[0]) || 0, Number(p[1]) || 0, Number(p[2]) || 0];
+    if (p && typeof p === 'object') return [Number(p.x) || 0, Number(p.y) || 0, Number(p.z) || 0];
+    return [Number(o.x) || 0, Number(o.y) || 0, Number(o.z) || 0];
+  }
+  function readRotY(o) {
+    if (o.rotationDeg && typeof o.rotationDeg === 'object') return Number(o.rotationDeg.y) || 0;
+    if (typeof o.rotationY === 'number') return o.rotationY;
+    if (typeof o.rotation === 'number') return o.rotation;
+    if (Array.isArray(o.rotation)) return Number(o.rotation[1]) || 0;
+    return 0;
+  }
+
+  function importLayout(data) {
+    if (!data || typeof data !== 'object') throw new Error('not a JSON object');
+    var list = Array.isArray(data.objects) ? data.objects : (Array.isArray(data.wellheads) ? data.wellheads : (Array.isArray(data) ? data : null));
+    if (!list) throw new Error('no objects list found');
+    setSelected(null);
+    Registry.clearMovable();
+    var count = 0, skipped = [];
+    list.forEach(function (o) {
+      if (!o || !o.type) return;
+      var def = Registry.types[o.type];
+      if (!def || !def.movable) { if (!def && o.category !== 'static') skipped.push(o.type); return; }
+      var p = readPos(o);
+      var c = clampToPad(p[0], p[2]);
+      var id = (o.id && !Registry.entities[o.id]) ? o.id : undefined;
+      var e = Registry.add(o.type, { id: id, name: o.name || nextWellName(), position: [c[0], 0, c[1]], rotationY: readRotY(o), state: o.state });
+      if (o.id) { var m = /_(\d+)$/.exec(o.id); if (m) Registry.nextNum = Math.max(Registry.nextNum, Number(m[1]) + 1); }
+      if (o.type === 'wellhead') count++;
+    });
+    if (data.settings) {
+      if (typeof data.settings.snap === 'boolean') { state.snap = data.settings.snap; }
+      if (typeof data.settings.labels === 'boolean') { labelsVisible = data.settings.labels; }
+      syncToggles();
+    }
+    if (skipped.length) console.warn('Skipped unknown object types on import:', skipped);
+    updateStatus(); updateSelRow(); scheduleSave();
+    return count;
+  }
+  function syncToggles() {
+    $('btn-snap').classList.toggle('on', state.snap);
+    $('btn-snap').textContent = 'Snap 10 m: ' + (state.snap ? 'ON' : 'OFF');
+    gridHelper.visible = state.snap;
+    $('btn-labels').classList.toggle('on', labelsVisible);
+    $('btn-labels').textContent = 'Labels: ' + (labelsVisible ? 'ON' : 'OFF');
+    wells().forEach(function (w) { if (w.obj.userData.label) w.obj.userData.label.visible = labelsVisible; });
+  }
+
+  var saveTimer = null;
+  function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 350); }
+  function saveNow() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(buildExport())); } catch (e) { /* storage unavailable */ }
+  }
+  function loadSaved() {
+    try {
+      var s = localStorage.getItem(STORAGE_KEY);
+      if (!s) return false;
+      importLayout(JSON.parse(s));
+      return true;
+    } catch (e) { return false; }
+  }
+  window.addEventListener('pagehide', saveNow);
+
+  // =====================================================================
+  // 14. RESIZE + RENDER LOOP
+  // =====================================================================
+  function onResize() {
+    var w = window.innerWidth, h = window.innerHeight;
+    camera.aspect = w / h;
+    camera.fov = (h > w) ? 62 : 50; // wider vertical FOV in portrait so the pad fits
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  }
+  window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', function () { setTimeout(onResize, 250); });
+  onResize();
+
+  var restored = loadSaved();
+  updateStatus();
+  // start on overhead preset instantly
+  controls.target.set(0, 0, 12);
+  controls.radius = fitOverheadRadius();
+  controls.theta = 0; controls.phi = 0.025;
+  controls.apply();
+
+  var clock = new THREE.Clock();
+  var valveSpinning = [];
+  function animateValves(dt) {
+    var k = 1 - Math.exp(-dt * 8);
+    wells().forEach(function (w) {
+      var valves = w.obj.userData.valves;
+      for (var key in valves) {
+        var v = valves[key];
+        if (v.userData.spin !== v.userData.targetSpin) {
+          v.userData.spin += (v.userData.targetSpin - v.userData.spin) * k;
+          if (Math.abs(v.userData.targetSpin - v.userData.spin) < 0.005) v.userData.spin = v.userData.targetSpin;
+          v.rotation.z = v.userData.spin;
+        }
+      }
+    });
+  }
+
+  var firstFrame = true;
+  function animate() {
+    requestAnimationFrame(animate);
+    var dt = Math.min(clock.getDelta(), 0.1);
+    controls.update(dt);
+    controls.apply();
+    animateValves(dt);
+    renderer.render(scene, camera);
+    if (firstFrame) {
+      firstFrame = false;
+      window.__lease3dReady = true;
+      glCanvas.classList.remove('hidden');
+      fallback2d.style.display = 'none';
+      var ln = document.getElementById('loading-note'); if (ln) ln.style.display = 'none';
+      if (restored && wells().length) toast('Restored saved layout (' + wells().length + ' wells)');
+    }
+  }
+  animate();
+
+  // expose a small API for later phases / debugging / automated checks
+  window.LeaseMap = {
+    registry: Registry,
+    lease: LEASE,
+    state: state,
+    controls: controls,
+    colors: COLORS,
+    addWellhead: function (x, z, name) { var e = addWellhead(x, z, { name: name }); return e.id; },
+    select: setSelected,
+    preset: preset,
+    toggleValve: function (id, v) { var e = Registry.entities[id]; if (e) toggleValve(e, v); },
+    exportData: buildExport,
+    importData: importLayout,
+    save: saveNow,
+    // phase hooks: later phases register unit types and call registry.add('pump_trailer', {...}) etc.
+    groundHeightAt: function (x, z) { return 0; },
+    isOnPad: onPad
+  };
+})();
+</script>
+</body>
+</html>
