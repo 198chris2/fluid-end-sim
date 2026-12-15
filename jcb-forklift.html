@@ -3871,6 +3871,24 @@ var joy={x:0,y:0};
   window.addEventListener('touchend',joyEnd);window.addEventListener('touchcancel',joyEnd);window.addEventListener('mouseup',joyEnd);
 })();
 var MAX_STEER=42*Math.PI/180;
+// driving feel
+var JOY_DEADZONE=0.12, TOP_FWD=2.4, TOP_REV=1.3, DRIVE_ACC=1.6, DRIVE_BRAKE=5.0, DRIVE_BRAKE_FAST=6.5;
+var STEER_EASE=4.0, STEER_RECENTER=6.0, PRECISION_FACTOR=0.45;
+function joyCurve(v){
+  var a=Math.abs(v);
+  if(a<=JOY_DEADZONE)return 0;
+  var t=Math.min(1,(a-JOY_DEADZONE)/(1-JOY_DEADZONE));
+  return (v<0?-1:1)*t*t;
+}
+function precisionMode(){
+  if(sim.carryingIndex>=0)return true;
+  var tip=localToWorld(0,forkInfo.tipZ,{x:0,z:0});
+  for(var i=0;i<sim.boxes.length;i++){
+    var b=sim.boxes[i];
+    if(Math.hypot(b.x-tip.x,b.z-tip.z)<1.8)return true;
+  }
+  return false;
+}
 function setSteeringWheelAngle(deg){ sim.steerAngleDeg=deg; }
 
 // ---------------- Colliders ----------------
@@ -3951,6 +3969,109 @@ function supportUnder(idx){
     }
   }
   return best;
+}
+
+// ---------------- Fork / carriage vs crate collision ----------------
+// Tines are boxes that may enter a pallet's fork pockets (only when the whole blade is within the pocket
+// height and inside a pocket channel, approaching along the pocket axis). Uprights + carriage are one solid box.
+// A move or lift change that would start or deepen an overlap with a non-carried crate is blocked.
+var FORKBOX={bladeHalfW:0.080,upBackZ:1.69,upFrontZ:1.88,upHalfW:0.58,upTop:0.74};
+function forkBoxesAt(lift){
+  var top=forkInfo.baseTopY+lift*(forkInfo.liftScale||1), bot=top-FORK.thick;
+  var sd=(sim.forkSpread-0.58)/2, out=[];
+  for(var f=0;f<2;f++){
+    var bx=forkInfo.bladeX[f], outw=(bx>=0?1:-1)*sd;
+    var cx=bx+outw+sim.sideShift;
+    out.push({tine:true,x0:cx-FORKBOX.bladeHalfW,x1:cx+FORKBOX.bladeHalfW,z0:forkInfo.heelZ,z1:forkInfo.tipZ,y0:bot,y1:top});
+  }
+  out.push({tine:false,x0:-FORKBOX.upHalfW+sim.sideShift,x1:FORKBOX.upHalfW+sim.sideShift,z0:FORKBOX.upBackZ,z1:FORKBOX.upFrontZ,y0:bot,y1:bot+FORKBOX.upTop});
+  return out;
+}
+function localBoxToWorld(lb,px,pz,h){
+  var s=Math.sin(h),c=Math.cos(h),pts=[];
+  [[lb.x0,lb.z0],[lb.x1,lb.z0],[lb.x1,lb.z1],[lb.x0,lb.z1]].forEach(function(q){
+    pts.push([px+q[0]*c+q[1]*s, pz-q[0]*s+q[1]*c]);
+  });
+  return pts;
+}
+function rectPts(cx,cz,hx,hz,h){
+  var s=Math.sin(h),c=Math.cos(h),pts=[];
+  [[-hx,-hz],[hx,-hz],[hx,hz],[-hx,hz]].forEach(function(q){
+    pts.push([cx+q[0]*c+q[1]*s, cz-q[0]*s+q[1]*c]);
+  });
+  return pts;
+}
+function overlapDepth(A,B){
+  var minOv=1e9;
+  for(var k=0;k<2;k++){
+    var P=k===0?A:B;
+    for(var e=0;e<2;e++){
+      var ax=P[e+1][0]-P[e][0], az=P[e+1][1]-P[e][1], L=Math.hypot(ax,az);
+      var nx=-az/L, nz=ax/L;
+      var a0=1e9,a1=-1e9,b0=1e9,b1=-1e9;
+      for(var i=0;i<4;i++){var da=A[i][0]*nx+A[i][1]*nz;a0=Math.min(a0,da);a1=Math.max(a1,da);var db=B[i][0]*nx+B[i][1]*nz;b0=Math.min(b0,db);b1=Math.max(b1,db);}
+      var ov=Math.min(a1,b1)-Math.max(a0,b0);
+      if(ov<=0.002)return 0;
+      if(ov<minOv)minOv=ov;
+    }
+  }
+  return minOv;
+}
+function crateLocalXZ(b,wx,wz){
+  var cs=Math.cos(b.heading),sn=Math.sin(b.heading),dx=wx-b.x,dz=wz-b.z;
+  return [dx*cs-dz*sn, dx*sn+dz*cs];
+}
+function forkPenetration(px,pz,h,lift){
+  var boxes=forkBoxesAt(lift), total=0;
+  for(var j=0;j<sim.boxes.length;j++){
+    var b=sim.boxes[j];
+    if(b.carried)continue;
+    var crateTop=b.y+PAL.totalH;
+    for(var k=0;k<boxes.length;k++){
+      var fb=boxes[k];
+      if(fb.y1<=b.y+0.004||fb.y0>=crateTop-0.004)continue;
+      var wp=localBoxToWorld(fb,px,pz,h);
+      if(fb.tine){
+        var inPocketH=fb.y0>=b.y-0.05&&fb.y1<=b.y+PAL.runnerH+0.012;
+        if(inPocketH){
+          var rel=h-b.heading, al=Math.abs(Math.sin(rel));
+          if(al<0.26){
+            var lx0=1e9,lx1=-1e9,lz0=1e9,lz1=-1e9;
+            wp.forEach(function(q){var l=crateLocalXZ(b,q[0],q[1]);lx0=Math.min(lx0,l[0]);lx1=Math.max(lx1,l[0]);lz0=Math.min(lz0,l[1]);lz1=Math.max(lz1,l[1]);});
+            var inChannel=(lx0>=-0.50&&lx1<=-0.05)||(lx0>=0.05&&lx1<=0.50);
+            if(inChannel&&lz1>-PAL.halfZ-0.01&&lz0<PAL.halfZ+0.01)continue;
+          }
+        }
+      }
+      var cr=rectPts(b.x,b.z,PAL.halfX,PAL.halfZ,b.heading);
+      var d=overlapDepth(wp,cr);
+      if(d>0){
+        var dy=Math.min(fb.y1,crateTop)-Math.max(fb.y0,b.y);
+        total+=d+Math.max(0,dy);
+      }
+    }
+  }
+  return total;
+}
+window.__forkPen=forkPenetration;
+function forkMoveAllowed(nx,nz,nh){
+  var now=forkPenetration(sim.x,sim.z,sim.heading,sim.liftHeight);
+  var next=forkPenetration(nx,nz,nh,sim.liftHeight);
+  return next<=0.0005||next<=now+0.0005;
+}
+function setLiftChecked(v){
+  v=Math.max(LIFT_MIN,Math.min(LIFT_MAX,v));
+  if(Math.abs(v-sim.liftHeight)<1e-9){setLift(v);return true;}
+  var now=forkPenetration(sim.x,sim.z,sim.heading,sim.liftHeight);
+  var next=forkPenetration(sim.x,sim.z,sim.heading,v);
+  if(next>0.0005&&next>now+0.0005){
+    if(v<sim.liftHeight&&sim.carryingIndex>=0){
+      var ci=sim.carryingIndex, cb=sim.boxes[ci], sup=supportUnder(ci);
+      if(sup>0.3&&cb.y<=sup+0.16){cb.y=sup;pendingDrop=false;setDown(ci);}
+    }
+    return false;
+  }
+  setLift(v);return true;
 }
 // Is a fork blade inside this pallet's pocket?
 function forksInPocket(b){
@@ -4247,17 +4368,20 @@ function updateCrates(dt){
 
 // ---------------- Shared physics step ----------------
 var wheelSpin={f:0,r:0};
+var forkBlocked=false;
 function stepSharedPhysics(dt){
-  if(keys.liftUp)setLift(sim.liftHeight+1.0*dt);
-  if(keys.liftDown){setLift(sim.liftHeight-1.0*dt);}
+  if(keys.liftUp)setLiftChecked(sim.liftHeight+1.0*dt);
+  if(keys.liftDown){setLiftChecked(sim.liftHeight-1.0*dt);}
   if(keys.tiltFwd){sim.mastTiltDeg=Math.max(-6,sim.mastTiltDeg-14*dt);syncTilt();}
   if(keys.tiltBack){sim.mastTiltDeg=Math.min(12,sim.mastTiltDeg+14*dt);syncTilt();}
   // joystick: up = forward, right = steer right (rear steer); same response as current build
-  var thr=joy.y, stIn=joy.x;
+  var thr=joyCurve(joy.y), stIn=joyCurve(joy.x);
   if(keys.forward)thr=1; if(keys.reverse)thr=-1;
   if(keys.left)stIn=-1; if(keys.right)stIn=1;
-  var target=thr>=0?thr*3.2:thr*1.8;
-  var acc=Math.abs(thr)>0.05?2.0:3.0;
+  var prec=precisionMode();
+  var target=thr>=0?thr*TOP_FWD:thr*TOP_REV;
+  if(prec)target*=PRECISION_FACTOR;
+  var acc=Math.abs(thr)>0.001?DRIVE_ACC:(Math.abs(sim.speed)>0.6?DRIVE_BRAKE_FAST:DRIVE_BRAKE);
   if(keys.brake){sim.speed*=Math.max(0,1-10*dt);if(Math.abs(sim.speed)<0.03)sim.speed=0;}
   else{
     if(sim.speed<target)sim.speed=Math.min(target,sim.speed+acc*dt);
@@ -4265,7 +4389,8 @@ function stepSharedPhysics(dt){
     if(Math.abs(thr)<0.05&&Math.abs(sim.speed)<0.03)sim.speed=0;
   }
   var steerTarget=stIn*MAX_STEER;
-  sim.steer+=(steerTarget-sim.steer)*Math.min(1,dt*6);
+  var steerRate=Math.abs(stIn)>0.001?STEER_EASE:STEER_RECENTER;
+  sim.steer+=(steerTarget-sim.steer)*Math.min(1,dt*steerRate);
   sim.steerAngleDeg=sim.steer*180/Math.PI;
   var dist=sim.speed*dt,travel=0;
   var px=sim.x,pz=sim.z;
@@ -4274,6 +4399,10 @@ function stepSharedPhysics(dt){
     var nh=sim.heading-(sim.speed/WHEELBASE)*Math.tan(st)*dt;
     var cx=sim.x+Math.sin(nh)*dist, cz=sim.z+Math.cos(nh)*dist;
     var r=resolveSolidCollisions(cx,cz,nh);
+    if(!forkMoveAllowed(r.x,r.z,nh)){
+      if(forkMoveAllowed(r.x,r.z,sim.heading)){nh=sim.heading;}
+      else {r.x=sim.x;r.z=sim.z;nh=sim.heading;sim.speed=0;forkBlocked=true;}
+    }
     sim.x=r.x;sim.z=r.z;sim.heading=nh;
     travel=Math.hypot(sim.x-px,sim.z-pz)*Math.sign(dist);
     // push crates? no: chassis blocked by crates above
@@ -4731,10 +4860,10 @@ $('btn-mode').addEventListener('click',function(){
   $('webgl-canvas').classList.toggle('active-3d',!sim.use2DMode);
   this.textContent=sim.use2DMode?'2D':'3D';$('pill').textContent=sim.use2DMode?'2D YARD':'3D';
 });
-$('slider-lift').addEventListener('input',function(e){setLift(parseFloat(e.target.value));});
-$('btn-lift-plus').addEventListener('click',function(){setLift(sim.liftHeight+0.5);});
-$('btn-lift-minus').addEventListener('click',function(){setLift(sim.liftHeight-0.5);});
-$('btn-drop-load').addEventListener('click',function(){ if(sim.carryingIndex>=0){pendingDrop=true;setLift(0);} else setLift(0); });
+$('slider-lift').addEventListener('input',function(e){setLiftChecked(parseFloat(e.target.value));});
+$('btn-lift-plus').addEventListener('click',function(){setLiftChecked(sim.liftHeight+0.5);});
+$('btn-lift-minus').addEventListener('click',function(){setLiftChecked(sim.liftHeight-0.5);});
+$('btn-drop-load').addEventListener('click',function(){ if(sim.carryingIndex>=0){pendingDrop=true;setLiftChecked(0);} else setLiftChecked(0); });
 $('slider-tilt').addEventListener('input',function(e){sim.mastTiltDeg=parseFloat(e.target.value);syncTilt();});
 $('slider-shift').addEventListener('input',function(e){sim.sideShift=parseFloat(e.target.value);$('val-shift').textContent=sim.sideShift.toFixed(2)+' m';});
 $('slider-spread').addEventListener('input',function(e){sim.forkSpread=parseFloat(e.target.value);$('val-spread').textContent=sim.forkSpread.toFixed(2)+' m';});
