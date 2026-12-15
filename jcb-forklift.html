@@ -4065,12 +4065,18 @@ function forkPenetration(px,pz,h,lift){
       if(fb.tine){
         var inPocketH=fb.y0>=b.y-0.05&&fb.y1<=b.y+PAL.runnerH+0.012;
         if(inPocketH){
-          var rel=h-b.heading, al=Math.abs(Math.sin(rel));
-          if(al<0.26){
+          // four-way entry: tines at pocket height may slide in from any of the four pallet sides
+          var rel=h-b.heading, al=Math.abs(Math.sin(rel)), ac=Math.abs(Math.cos(rel));
+          if(al<0.30||ac<0.30){
             var lx0=1e9,lx1=-1e9,lz0=1e9,lz1=-1e9;
             wp.forEach(function(q){var l=crateLocalXZ(b,q[0],q[1]);lx0=Math.min(lx0,l[0]);lx1=Math.max(lx1,l[0]);lz0=Math.min(lz0,l[1]);lz1=Math.max(lz1,l[1]);});
-            var inChannel=(lx0>=-0.50&&lx1<=-0.05)||(lx0>=0.05&&lx1<=0.50);
-            if(inChannel&&lz1>-PAL.halfZ-0.01&&lz0<PAL.halfZ+0.01)continue;
+            if(al<0.30){
+              var inChannel=(lx0>=-0.50&&lx1<=-0.05)||(lx0>=0.05&&lx1<=0.50);
+              if(inChannel&&lz1>-PAL.halfZ-0.01&&lz0<PAL.halfZ+0.01)continue;
+            }else{
+              var inChannelX=(lz0>=-0.50&&lz1<=-0.05)||(lz0>=0.05&&lz1<=0.50);
+              if(inChannelX&&lx1>-PAL.halfX-0.01&&lx0<PAL.halfX+0.01)continue;
+            }
           }
         }
       }
@@ -4265,7 +4271,7 @@ function insertionFrac(b){
   }
   return worst;
 }
-var MIN_INSERT=0.7;
+var MIN_INSERT=0.5;
 function forksReadyToLift(b){
   if(!forksInPocketRelaxed(b))return false;
   if(!forksInsertedHoriz(b))return false;
