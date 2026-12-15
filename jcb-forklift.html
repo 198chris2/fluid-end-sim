@@ -3805,6 +3805,7 @@ var $=function(id){return document.getElementById(id);};
 
 // ---------------- Shared simulation state ----------------
 var WHEELBASE=2.74, FRONT_TIRE_R=0.64, REAR_TIRE_R=0.64;
+var FRONT_AXLE_Z=0.572; // front (drive) axle, root-local z; rear-steer bicycle model pivots here
 var MAX_WHEEL_DEG=450, MAX_STEER_DEG=35;
 var LIFT_MIN=0.02, LIFT_MAX=3.2;
 var TRAILER={x:6.8,z:2.0,halfX:1.295,halfZ:7.6,deck:0.95};
@@ -4504,8 +4505,13 @@ function stepSharedPhysics(dt){
   var px=sim.x,pz=sim.z;
   if(Math.abs(dist)>1e-5){
     var st=sim.steerAngleDeg*Math.PI/180;
+    // rear-wheel steering, bicycle model referenced at the front axle: yaw rate = v*tan(delta)/L.
+    // delta > 0 (joystick right) -> heading decreases -> nose turns right (heading + rotates toward +X = left); the tail swings left.
     var nh=sim.heading-(sim.speed/WHEELBASE)*Math.tan(st)*dt;
-    var cx=sim.x+Math.sin(nh)*dist, cz=sim.z+Math.cos(nh)*dist;
+    var hm=(sim.heading+nh)/2;
+    var fx=sim.x+Math.sin(sim.heading)*FRONT_AXLE_Z, fz=sim.z+Math.cos(sim.heading)*FRONT_AXLE_Z;
+    fx+=Math.sin(hm)*dist; fz+=Math.cos(hm)*dist;
+    var cx=fx-Math.sin(nh)*FRONT_AXLE_Z, cz=fz-Math.cos(nh)*FRONT_AXLE_Z;
     var r=resolveSolidCollisions(cx,cz,nh);
     if(!forkMoveAllowed(r.x,r.z,nh)){
       if(forkMoveAllowed(r.x,r.z,sim.heading)){nh=sim.heading;}
@@ -4756,6 +4762,7 @@ function init3D(){
     var bb=new THREE.Box3().setFromObject(centre);
     bodyOffset.x=-(bb.min.x+bb.max.x)/2;bodyOffset.z=-(bb.min.z+bb.max.z)/2;
     centre.position.x+=bodyOffset.x;centre.position.z+=bodyOffset.z;
+    FRONT_AXLE_Z=frontZ+bodyOffset.z;
 
     // fork geometry for pickup, in root-local coords
     centre.updateMatrixWorld(true);
@@ -4805,7 +4812,7 @@ function init3D(){
     for(var i=0;i<wheels.length;i++){
       wheels[i].spin.rotation.x+=0;
       wheels[i].spin.rotation.x=wheelSpin.f;
-      if(wheels[i].steer)wheels[i].pivot.rotation.y=-sim.steerAngleDeg*Math.PI/180;
+      if(wheels[i].steer)wheels[i].pivot.rotation.y=sim.steerAngleDeg*Math.PI/180; // right input: rear wheels point left so the tail swings left
     }
     doorPivot.rotation.y=sim.doorAngle;
     for(var c=0;c<crateMeshes.length;c++){
