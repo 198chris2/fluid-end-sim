@@ -35,6 +35,8 @@ button:active{transform:scale(.95)}
 #camrow>*{pointer-events:auto;flex-shrink:0}
 .cam-btn,.chip{padding:6px 8px;border-radius:8px;font-size:10.5px;font-weight:700;white-space:nowrap}
 .cam-btn.on{background:rgba(230,161,23,.9);color:#111;border-color:#fde68a}
+#btn-lights.lit{background:rgba(250,204,21,.95);border-color:#fef08a;color:#111}
+#btn-night.lit{background:rgba(30,58,138,.92);border-color:#93c5fd;color:#dbeafe}
 #btn-door.opendoor{background:rgba(16,185,129,.85);border-color:#6ee7b7}
 #drawer{position:fixed;top:calc(88px + env(safe-area-inset-top));right:6px;z-index:25;width:230px;max-width:calc(100vw - 12px);border-radius:12px;display:none;max-height:calc(100vh - 250px);overflow-y:auto;padding:10px}
 #drawer.open{display:block}
@@ -129,6 +131,8 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
   <button class="chip glass" id="btn-door">Cab Door: SHUT</button>
   <button class="chip glass" id="drawer-toggle">Hydraulics ▾</button>
   <button class="chip glass" id="btn-reset">Reset</button>
+  <button class="chip glass" id="btn-lights">Lights: OFF</button>
+  <button class="chip glass" id="btn-night">Night: OFF</button>
 </div>
 
 <aside id="drawer" class="glass">
@@ -4885,8 +4889,18 @@ function init3D(){
   scene.background=new THREE.Color(0x9fc3e6);
   scene.fog=new THREE.Fog(0x9fc3e6,50,130);
   var camera=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,0.05,300);
-  scene.add(new THREE.HemisphereLight(0xdfeeff,0x6b5f4a,0.8));
+  var hemi=new THREE.HemisphereLight(0xdfeeff,0x6b5f4a,0.8);scene.add(hemi);
   var sun=new THREE.DirectionalLight(0xfff4e0,0.95);sun.position.set(8,14,6);scene.add(sun);
+  // Night mode: dark sky, dim moonlight, so the LED work lights show up
+  function setNight(on){
+    sim.night=!!on;
+    var sky=on?0x060a14:0x9fc3e6;
+    scene.background.setHex(sky);scene.fog.color.setHex(sky);
+    scene.fog.near=on?18:50;scene.fog.far=on?75:130;
+    hemi.color.setHex(on?0x6f86b8:0xdfeeff);hemi.groundColor.setHex(on?0x1a1712:0x6b5f4a);hemi.intensity=on?0.16:0.8;
+    sun.color.setHex(on?0x9fb4ff:0xfff4e0);sun.intensity=on?0.10:0.95;
+  }
+  window.__setNight=setNight;
 
   function gravelTex(){
     var s=256,cv=document.createElement('canvas');cv.width=cv.height=s;var g=cv.getContext('2d');
@@ -4894,7 +4908,7 @@ function init3D(){
     for(var i=0;i<3500;i++){var v=Math.random();g.fillStyle=v<0.33?'#6f6556':v<0.66?'#a89c86':'#7a7061';g.globalAlpha=0.5+Math.random()*0.5;var r=0.8+Math.random()*2.2;g.beginPath();g.arc(Math.random()*s,Math.random()*s,r,0,6.3);g.fill();}
     var t=new THREE.CanvasTexture(cv);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(40,40);t.encoding=THREE.sRGBEncoding;return t;
   }
-  var ground=new THREE.Mesh(new THREE.PlaneGeometry(140,140),new THREE.MeshLambertMaterial({map:gravelTex()}));
+  var ground=new THREE.Mesh(new THREE.PlaneGeometry(140,140,110,110),new THREE.MeshLambertMaterial({map:gravelTex()})); // subdivided so the work lights light the yard (per-vertex, cheap on phones)
   ground.rotation.x=-Math.PI/2;scene.add(ground);
   function labelTex(text,bg,fg,w,h){
     var cv=document.createElement('canvas');cv.width=w||1024;cv.height=h||256;var g=cv.getContext('2d');
@@ -5010,6 +5024,7 @@ function init3D(){
     // Split those triangles out into a separate lightly tinted transparent mesh so you can see through them.
     (function(){
       var maskB64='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AAAAAAAAAAAAYgAAAAAAAAAQAAAAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/AABgAAAAAAAAAAAAAAAAAAAAAAAAAAAIAP8fAAAAAAAAAPoDBBwAAAAAAAAAAAAAAAAAHQC/cAAAAAAAADAAAAAAAAAAIAAAAEAevwEAgP///wgAAAAAAADQfwAAAAAAAAAAAACA//8DAAAAGAAAOAAAAAAAAAAAAAAAAAA2AAAAAAAAAAAAAADAAAAAAD4A8AAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAg4P8AAAAAAAAAAAACAAAAAAA8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALwYAAADg//8AAAAAAAAAAAAAAAAAAAAAAADYAACAAAAAABwJAAAAAPwAAAAAAAAAAAACAIAAAAAAgAMAAEDSAwAAAAAABASAPwAAAAAAPAYAAAAAABAAAAAAAAAAAAAAAAAAAAGADQAAAAA/AAAA8IgAAAAAAAAEHgAAAAAAAACOfwAAAAAAAAAA/gAAAAAAAAACAAAAAADoFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAA+ADAZAf+/wAAIAAADAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAwQAAAAAAAAAAAAgAEAAAAGAAAAAAAAAABMdQwAAAAAwAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADkECAAAAAAAAAAAAAAAAYAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAA+AEAAAAAAAAAAAAAAAAA4P8LcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAANAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHgAAAAAAAAAAAAAAAAAAAADQMCaAAAAAADgDgAA4GoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAvAEAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAAAAwAMgAADAAAAAAAAAAAAAAAAYAAAA/gkAAAAAAP8DAIAHgPcAAAAAYAAAAAAAAAAAAADA/wEAAAAA+BcAAAAAAAAAAAAAAAAAAAAAAAAAPAAHAAAAAAAAAAAAgAAAAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAIAPAADh//v/DwAAAAAAAAABAAIAAAAAAIADAAAAAOAPAAAAAAAAAAAIAAAAAAD8AAAAAAAAAAAAAAB+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD8AAAAAAAAwA8AAAAAgAMAAAAAAAD4DwAAAAAAAAAAAAAAAAAAAAAA9gMAAAAAAEAAAAAAAAAAAAAAAAAvAAAAAAAAAAAAAAAA4A8AAAAAAAAAAAAAAAAAAAAAAOAByUMAAAAAAAAA/r71AAAAAAAAAAAAAIAAAFzy/wcDAAAAAAAAAAAAAAAAAAAMAAAAAH6ACADwwPMgA4/x//8BAPwPAAAAAAAAAAAAAAAA7wEAUG0AAAAAAAAAAAAAAAAAoET+paQBHAAAAAAAAAAAAADADwAAAAAA+H///h8CAAAAAPhRAAAA8/8AAAAAAAAAgAAAfgAAAAAAAF8AAAAAAAAAAAAAAAAAAAAAwNs/AAAAAAAAAIDfgdAgKgQAAAAAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOHxsAAAAAAAAAHwAAAAAAAAAA4EMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/AAAAAAAAACAHwAAAAAAQAAAAAAAAADw/z8AAAAAAAAAAAAAAAAAAAAAAAAAOAAAAAAAABgAAAAgAAAAAAAAAOD/////AAAAAAAAf+D/AwAAAAAAAAAAAMAHAAAAAAD4DwAAAAAAAAAAAAAAAAAAAAAAAAgaCDgAAAAAPAAABAAAgx0AAPz/bwAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAHAAAAAAAAAAAAAABAAAAQAAAAAAgMvrAACAHgAsAQAAAAAAAAD4PwAAAAAAAAAAAAAAAACA//8BAIABAAAAAAAAAAAAAAAAAAAAAAAA/P8fAAAA4H9AcAIAAAAAAAAAAAAAAAAAAAAAAIDpL7bLhP8CAAD+//+A/wEAAAAAAAAAAAAAAAAA/D8+AAAAAAAAAP//AwAAAAAAAAAAAAAAAAAAAAAAAADAAwAAAAB4AAAAAPwAAAAAAAAAAAAAAAAAAAAAAAAAAADgD34AAAAAAAAA8IMAAADgBwAAAMAHAAAAAAAAAAAAAAAAAPD//w8KAAAAAAAAAAgAAAAAAAAA/h8AAAAAAAAAAAAA4AAAAAAAAADA//8AAAAAAAACAAAAAAAAAAAAAADg/w8AAAAAAAAAAAAAAHgAAAAAAAAAAAAAYP5p/wAAAABAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAIAAAAYP8AYAAAAMD/Ae/gA3b/DwCAYf4AAAAAAAAAAAAAAAAAAAAAAAAAAADwAQAAAAAAACAA+AEAAAAAAAAAAAAAAAAAAACAAwAAAAAAAAAAAAAAAOAOZAAAAAAAAAAAAAAAAAAAAAAAAAAA8AEAAAAAgAMAAAAAAAAAAAAAAAAAAAAAABgAAAAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAHAAAAAAAABgAAAAAAAAAAgAAAAAAAAAD8eQAAAADwAQAAAAAA/w8AAABgAADwAAAAAAAAAAAAoP4AAAAA4Pf/AwAAAAAAAPwHAAAAAAAAAAAAAAAAAAAAAA8AAAAAAAAAABzwAAAAAAAAAAAAAAAAAPAAAAAAAAAAAAAAAAAAAA4AAAAAAAAAAAAAAAAAABAAAAAAAABAAAAAAAD83v8GEAAAAAAAAAAAWA4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHAAAAAAAAAAAOD/f38AAOABAAAAAAAAAACAAAAAAADMAwAAAAAAABAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAPADAAD4AADWAAAAAAAAAAAAAAAAAAAAAAAAAMAGAAAAAAAAZOHq/w8AAAAAAAAAAAAAAAAAAAAAAAYAAAAAAAAAAAD+/wMAAAAAAAAAAAAAAAAADAAAAAAAAHgAAAAA8AMAAAAA/BeB/wEAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIPHAQAAAAAAAAAAAADw//8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAPAAAAAAAAABYAAAAAALAFAAAAAAAAAAAAAAAAwL4BAAAAAAAAAAAAeD4AAAA/AAAAAAAAAAAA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';
+      window.maskB64g=maskB64;
       var bin=atob(maskB64),mask=new Uint8Array(bin.length);
       for(var i=0;i<bin.length;i++)mask[i]=bin.charCodeAt(i);
       function isGlass(t){return (mask[t>>3]>>(t&7))&1;}
@@ -5027,6 +5042,19 @@ function init3D(){
       var glassMesh=new THREE.Mesh(gGeo,gm);glassMesh.name='CabGlass';glassMesh.renderOrder=2;
       body.add(glassMesh);
       body.userData.glassMesh=glassMesh;
+    })();
+    // Rear corner cleanup: hide the torn body shards, hanging strips and ragged seam fragments
+    // around both back cab corners so the added corner frame reads as one clean post with glass on both sides.
+    (function(){
+      var drop=[5059,5138,5139,5140,5144,5147,5148,5149,5151,5255,5256,5257,5258,5259,5260,5261,5262,5382,5385,5393,5395,5408,5409,5410,5411,5412,5419,5526,5530,5531,5593,5594,5597,5599,5717,5720,5725,5727,5729,5731,5737,5738,5739,5740,5743,5744,5745,5755,5756,5784,5785,5786,5787,5792,5817,5818,5819,5835,6017,6018,6019,6020,6021,6022,6025,6026,6028,6029,6334,6337,6417,6418,6421,6425,6426,6492,6493,6586,7936,7943,7946,7947,8171,8172,8173,8174,8413,8434,8444,8450,8453,8463,8470,8609,8655,8656,8657,8658,8659,8660,8661,8662,8664,8666,8667,9110,9111,9112,9113,9114,9115,9116,9118,9213,9214,9217,9218,9267,9273,9274,9275,9276,9281,13774,13775,13777,15020,15265,15267,15268,15269,15272,15273,35550,42878,45617,45739,45740,45741,46426,46427,46435,46436,46820,47186,48880,50215,50216,50217,50596,51466,51467,51473,51476,52340,52341,52347,52348,52497,53427,53428,53431,53432,53679,53680,53705,53716,53718,53724,53730,53894,53895,53896,53908,53910,53911,53913,53915,54055,54064,54065,54066,54123,54260,54349,54425,54428,54430,54838,54839,54840,54841,54851,54852,54853,54854,54855,54860,54893,54894,55003,55004,55126,55151,55528,55529,55533,55534,55535,55542,55543,55544,55545,55546,55547,55548,55549,55550,55551,55556,55557,55558,55559,55560,55562,55563,55706,55707,55708,55709,55710,55711,55712,55713,55714,55715,55716,55717,55822,55823,55824,55825,55856,55858,55891,55892,55893,55901,55903,55938,55939,55940,55946,55966,55986,55987,56066,56067,56070,56074,56079,56081,56082,56083,56084,56085,56283,56284,56285,56367,56368,56369,56494,56495,56590,56828,56829,56830];
+      var bin=atob(maskB64g),solid=[],k;
+      for(var t=0;t<59808;t++){if(!((bin.charCodeAt(t>>3)>>(t&7))&1))solid.push(t);}
+      var body=null;bodyScene.traverse(function(o){if(o.isMesh&&!body&&o.name!=='CabGlass')body=o;});
+      if(!body)return;
+      var arr=body.geometry.index.array;if(arr.length/3!==solid.length)return;
+      var D=new Set(drop),n=0;
+      for(var f=0;f<solid.length;f++){if(D.has(solid[f])){arr[f*3+1]=arr[f*3];arr[f*3+2]=arr[f*3];n++;}}
+      body.geometry.index.needsUpdate=true;window.__cornerCleanup=n;
     })();
     var frontZ=0.39*S, rearZ=-0.235*S;
     WHEELBASE=frontZ-rearZ;
@@ -5130,6 +5158,103 @@ function init3D(){
     // recompute fork info after pivot move (no change at tilt 0)
 
     applyLivery();
+    // merge many small static meshes (already parented under root) into one mesh = one draw call on the phone
+    function bakeMerge(meshes,mat,useUV){
+      root.updateMatrixWorld(true);var inv=root.matrixWorld.clone().invert(),P=[],N=[],U=[];
+      meshes.forEach(function(m){var g=m.geometry.index?m.geometry.toNonIndexed():m.geometry.clone();
+        g.applyMatrix4(inv.clone().multiply(m.matrixWorld));
+        P.push.apply(P,g.attributes.position.array);N.push.apply(N,g.attributes.normal.array);if(useUV)U.push.apply(U,g.attributes.uv.array);
+        if(m.parent)m.parent.remove(m);});
+      var out=new THREE.BufferGeometry();out.setAttribute('position',new THREE.Float32BufferAttribute(P,3));out.setAttribute('normal',new THREE.Float32BufferAttribute(N,3));
+      if(useUV)out.setAttribute('uv',new THREE.Float32BufferAttribute(U,2));
+      var mm=new THREE.Mesh(out,mat);root.add(mm);return mm;
+    }
+    // ---- Rear cab corners: clean frame posts that wrap each back corner (the model only had a ragged painted edge there) ----
+    (function(){
+      var fm=new THREE.MeshPhongMaterial({color:0x101113,specular:0x1a1a1a,shininess:14});
+      var g=new THREE.Group();g.name='CabCornerFrame';root.add(g);
+      function tube(pts,r){var c=new THREE.CatmullRomCurve3(pts.map(function(q){return new THREE.Vector3(q[0],q[1],q[2]);}));var m=new THREE.Mesh(new THREE.TubeGeometry(c,28,r,8,false),fm);g.add(m);return m;}
+      [-1,1].forEach(function(s){
+        tube([[s*0.712,1.46,-1.27],[s*0.722,1.70,-1.335],[s*0.722,2.40,-1.33],[s*0.727,2.85,-1.302],[s*0.722,3.08,-1.24],[s*0.69,3.22,-1.13]],0.045);
+      });
+      tube([[-0.69,3.22,-1.13],[-0.35,3.25,-1.165],[0,3.255,-1.17],[0.35,3.25,-1.165],[0.69,3.22,-1.13]],0.035);
+      var fr=bakeMerge(g.children.slice(),fm,false);fr.name='CabCornerFrame';root.remove(g);g=fr;
+      window.__cornerFrame=g;
+    })();
+    // ---- LED work lights: 8 black twin-panel bars on the cab roof, front / rear / both sides ----
+    (function(){
+      function ledTex(){
+        var cv=document.createElement('canvas');cv.width=512;cv.height=224;var x=cv.getContext('2d');
+        x.fillStyle='#0b0c0e';x.fillRect(0,0,512,224);
+        for(var p=0;p<2;p++){
+          var ox=14+p*248,ow=236;
+          x.fillStyle='#c9ced6';x.fillRect(ox,10,ow,204);
+          x.fillStyle='#eef1f5';
+          for(var r=0;r<2;r++)for(var i=0;i<16;i++){x.fillRect(ox+8+i*14,r?190:16,10,14);}
+          for(var cy=0;cy<3;cy++)for(var cx=0;cx<3;cx++){
+            var X=ox+42+cx*76,Y=62+cy*48;
+            var gr=x.createRadialGradient(X,Y,2,X,Y,26);gr.addColorStop(0,'#ffffff');gr.addColorStop(0.35,'#f4f6fa');gr.addColorStop(0.8,'#9aa1ab');gr.addColorStop(1,'#5d636c');
+            x.fillStyle=gr;x.beginPath();x.arc(X,Y,24,0,6.3);x.fill();
+          }
+        }
+        var t=new THREE.CanvasTexture(cv);t.encoding=THREE.sRGBEncoding;return t;
+      }
+      function glowTex(){
+        var cv=document.createElement('canvas');cv.width=cv.height=64;var x=cv.getContext('2d');
+        var gr=x.createRadialGradient(32,32,0,32,32,32);gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(0.25,'rgba(235,242,255,.55)');gr.addColorStop(1,'rgba(200,220,255,0)');
+        x.fillStyle=gr;x.fillRect(0,0,64,64);return new THREE.CanvasTexture(cv);
+      }
+      var tex=ledTex(),gtex=glowTex();
+      var housingM=new THREE.MeshPhongMaterial({color:0x121316,specular:0x3a3a3a,shininess:28});
+      var lensM=new THREE.MeshBasicMaterial({map:tex,color:0x5c6168});
+      var W=0.24,H=0.11,D=0.075;
+      var hGeo=new THREE.BoxGeometry(W,H,D),earGeo=new THREE.CylinderGeometry(H*0.5,H*0.5,D*0.9,16,1,false,0,Math.PI);
+      var lensGeo=new THREE.PlaneGeometry(W*0.86,H*0.74),rimGeo=new THREE.BoxGeometry(W*0.95,H*0.10,0.012);
+      var finGeo=new THREE.BoxGeometry(W*0.9,0.012,0.03),brGeo=new THREE.BoxGeometry(0.05,0.05,0.03),footGeo=new THREE.BoxGeometry(0.09,0.012,0.06);
+      var bars=[],sprites=[];
+      function bar(x,y,z,yaw,pitch){
+        var piv=new THREE.Group();piv.position.set(x,y,z);piv.rotation.y=yaw;root.add(piv);
+        var foot=new THREE.Mesh(footGeo,housingM);foot.position.y=0.008;piv.add(foot);
+        var br=new THREE.Mesh(brGeo,housingM);br.position.y=0.03;piv.add(br);
+        var head=new THREE.Group();head.position.y=0.05+H/2;head.rotation.x=pitch;piv.add(head);
+        head.add(new THREE.Mesh(hGeo,housingM));
+        var e1=new THREE.Mesh(earGeo,housingM);e1.rotation.set(Math.PI/2,0,Math.PI);e1.position.x=W/2;head.add(e1);
+        var e2=new THREE.Mesh(earGeo,housingM);e2.rotation.set(Math.PI/2,0,0);e2.position.x=-W/2;head.add(e2);
+        var r1=new THREE.Mesh(rimGeo,housingM);r1.position.set(0,H*0.42,D/2+0.004);head.add(r1);
+        var r2=new THREE.Mesh(rimGeo,housingM);r2.position.set(0,-H*0.42,D/2+0.004);head.add(r2);
+        for(var f=0;f<4;f++){var fn=new THREE.Mesh(finGeo,housingM);fn.position.set(0,-H*0.36+f*H*0.24,-D/2-0.012);head.add(fn);}
+        var lens=new THREE.Mesh(lensGeo,lensM);lens.position.z=D/2+0.003;head.add(lens);
+        var sp=new THREE.Sprite(new THREE.SpriteMaterial({map:gtex,color:0xf2f6ff,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,opacity:0.9}));
+        sp.position.z=D/2+0.05;sp.scale.set(0.6,0.4,1);sp.visible=false;head.add(sp);
+        bars.push(piv);sprites.push(sp);
+      }
+      // sat on the cab's top frame rails (front header, rear header, side rails)
+      var RY=3.27;
+      bar(-0.32,3.15,0.46,0,0.12);bar(0.32,3.15,0.46,0,0.12);
+      bar(-0.32,3.285,-1.168,Math.PI,0.12);bar(0.32,3.285,-1.168,Math.PI,0.12);
+      bar(-0.70,3.27,-0.78,-Math.PI/2,0.12);bar(-0.69,3.17,-0.02,-Math.PI/2,0.12);
+      bar(0.70,3.27,-0.78,Math.PI/2,0.12);bar(0.69,3.17,-0.02,Math.PI/2,0.12);
+      // real light: one wide spot per pair (front, rear, left, right), no shadows to stay quick on phones.
+            var spots=[];
+      function spot(x,z,dx,dz){
+        var L=new THREE.SpotLight(0xf3f6ff,0,34,1.25,0.4,1.1);L.position.set(x,RY+0.2,z);
+        L.target.position.set(x+dx*8,0,z+dz*8);root.add(L.target);spots.push(L);
+      }
+      spot(0,0.45,0,1);spot(0,-1.1,0,-1);spot(-0.65,-0.37,-1,0);spot(0.65,-0.37,1,0);
+      function setWorkLights(on){
+        sim.lightsOn=!!on;
+        // lights only join the scene while switched on, so with them off the phone renders exactly as before
+        spots.forEach(function(L){L.intensity=2.3;if(on){if(!L.parent)root.add(L);}else if(L.parent)L.parent.remove(L);});
+        lensM.color.setHex(on?0xffffff:0x5c6168);
+        sprites.forEach(function(s){s.visible=!!on;});
+      }
+      window.__setWorkLights=setWorkLights;
+      var hs=[],ls=[];bars.forEach(function(b){b.traverse(function(o){if(o.isMesh)(o.material===lensM?ls:hs).push(o);});});
+      var housing=bakeMerge(hs,housingM,false);housing.name='WorkLightHousings';
+      var lenses=bakeMerge(ls,lensM,true);lenses.name='WorkLightLenses';
+      window.__workLights={bars:bars,spots:spots,lens:lensM,sprites:sprites,housing:housing,lenses:lenses};
+    })();
+
     window.__fk={renderer:renderer,sim:sim,forkInfo:forkInfo,centre:centre,root:root,camera:camera,scene:scene,wheels:wheels,mastTilt:mastTilt,door:doorPivot,crates:crateMeshes,bodyBox:new THREE.Box3().setFromObject(bg),offset:bodyOffset};
     $('boot').style.display='none';
     sim.webglReady=true;sim.use2DMode=false;
@@ -5325,6 +5450,16 @@ function toggleDoor(){
   showToast(sim.cabDoorOpen?'Cab door opened':'Cab door closed');
 }
 $('btn-door').addEventListener('click',toggleDoor);
+$('btn-lights').addEventListener('click',function(){
+  var on=!sim.lightsOn;if(window.__setWorkLights)window.__setWorkLights(on);else sim.lightsOn=on;
+  this.textContent='Lights: '+(on?'ON':'OFF');this.classList.toggle('lit',on);
+  showToast(on?'Work lights on':'Work lights off');
+});
+$('btn-night').addEventListener('click',function(){
+  var on=!sim.night;if(window.__setNight)window.__setNight(on);
+  this.textContent='Night: '+(on?'ON':'OFF');this.classList.toggle('lit',on);
+  showToast(on?'Night mode on – try the Lights button':'Daytime');
+});
 $('drawer-toggle').addEventListener('click',function(){
   var d=$('drawer');var o=d.classList.toggle('open');this.textContent=o?'Hydraulics ▴':'Hydraulics ▾';
 });
