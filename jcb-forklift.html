@@ -66,6 +66,8 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 .pedal.held{outline:3px solid #fde68a}
 #toast{position:fixed;top:calc(90px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:40;pointer-events:none;opacity:0;transition:opacity .25s;padding:7px 12px;border-radius:10px;font-size:12px;font-weight:700;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis}
 #toast.show{opacity:1}
+#tipbar{position:fixed;top:calc(130px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:39;pointer-events:none;display:none;padding:6px 14px;border-radius:999px;font-size:15px;font-weight:800;letter-spacing:.3px;white-space:nowrap;max-width:94vw;color:#111;background:rgba(251,191,36,.95);box-shadow:0 2px 8px rgba(0,0,0,.35)}
+#tipbar.ok{background:rgba(74,222,128,.96)}
 #boot{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:#1e2631;font-weight:800;font-size:16px;text-align:center;padding:20px}
 @media (max-height:480px){
  #wheel-touch-zone{width:96px;height:96px}
@@ -164,6 +166,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 <div class="btn" id="btn-drop">&#9660; DROP</div>
 
 <div id="toast" class="glass"><span id="toast-msg">Ready</span></div>
+<div id="tipbar"></div>
 <script>/**
  * @license
  * Copyright 2010-2021 Three.js Authors
@@ -3836,8 +3839,8 @@ var PAL={halfX:0.62,halfZ:0.60,runnerH:0.15,deckTop:0.185,pocketHalf:0.075,total
 var FORK={thick:0.075,width:0.15};
 
 var toastTimer=null;
-function showToast(msg){
-  var t=$('toast');$('toast-msg').textContent=msg;t.classList.add('show');
+function showToast(msg,tone){
+  var t=$('toast');$('toast-msg').textContent=msg;t.style.color=tone==='ok'?'#6ee7b7':(tone==='warn'?'#fbbf24':'');t.classList.add('show');
   clearTimeout(toastTimer);toastTimer=setTimeout(function(){t.classList.remove('show');},2200);
 }
 function setSteeringWheelAngle(deg){
@@ -3933,7 +3936,7 @@ function resolveSolidCollisions(cx,cz,h){
       }
       for(var p=0;p<sim.boxes.length;p++){
         var pal=sim.boxes[p];
-        if(pal.carried)continue;
+        if(pal.carried||pal.fall)continue;
         // crates stacked up high are not hit by chassis unless low
         if(i===0)continue; // forward hull circle reaches into the fork area; crate contact there is handled by forks/uprights
         var px=wx-pal.x,pz=wz-pal.z,pd=Math.hypot(px,pz),pm=hc.r+0.62;
@@ -4056,7 +4059,7 @@ function forkPenetration(px,pz,h,lift){
   }
   for(var j=0;j<sim.boxes.length;j++){
     var b=sim.boxes[j];
-    if(b.carried)continue;
+    if(b.carried||b.fall)continue;
     var crateTop=b.y+PAL.totalH;
     for(var k=0;k<boxes.length;k++){
       var fb=boxes[k];
@@ -4071,10 +4074,10 @@ function forkPenetration(px,pz,h,lift){
             var lx0=1e9,lx1=-1e9,lz0=1e9,lz1=-1e9;
             wp.forEach(function(q){var l=crateLocalXZ(b,q[0],q[1]);lx0=Math.min(lx0,l[0]);lx1=Math.max(lx1,l[0]);lz0=Math.min(lz0,l[1]);lz1=Math.max(lz1,l[1]);});
             if(al<0.30){
-              var inChannel=(lx0>=-0.50&&lx1<=-0.05)||(lx0>=0.05&&lx1<=0.50);
+              var inChannel=(lx0>=-0.525&&lx1<=-0.025)||(lx0>=0.025&&lx1<=0.525);
               if(inChannel&&lz1>-PAL.halfZ-0.01&&lz0<PAL.halfZ+0.01)continue;
             }else{
-              var inChannelX=(lz0>=-0.50&&lz1<=-0.05)||(lz0>=0.05&&lz1<=0.50);
+              var inChannelX=(lz0>=-0.525&&lz1<=-0.025)||(lz0>=0.025&&lz1<=0.525);
               if(inChannelX&&lx1>-PAL.halfX-0.01&&lx0<PAL.halfX+0.01)continue;
             }
           }
@@ -4242,7 +4245,7 @@ function tryPickupNow(src){
   if(sim.carryingIndex>=0)return false;
   for(var i=0;i<sim.boxes.length;i++){
     var b=sim.boxes[i];
-    if(b.carried)continue;
+    if(b.carried||b.fall)continue;
     if(forksReadyToLift(b)){pickUp(i);return true;}
   }
   return false;
@@ -4284,7 +4287,7 @@ function forkTipsNearCrate(){
 }
 function anyCrateOnForks(){
   for(var i=0;i<sim.boxes.length;i++){
-    var b=sim.boxes[i];if(b.carried)continue;
+    var b=sim.boxes[i];if(b.carried||b.fall)continue;
     if(forksReadyToLift(b))return i;
   }
   return -1;
@@ -4446,6 +4449,8 @@ function pickUp(i,why){
   stackMembers=cratesAbove(i).slice(0,MAX_CARRY_STACK-1);
   stackMembers.forEach(function(j){sim.boxes[j].carried=true;sim.boxes[j].stackOf=i;});
   storeStackOffsets(b);
+  // record how much of each crate sits on the one below (stability of the carried stack)
+  (function(){var below=b;stackMembers.forEach(function(j){var o=sim.boxes[j];o.ovl=overlapPct(o,below);o.slip=0;below=o;});})();
   lineup=lineup.filter(function(an){return !an.items.some(function(it){return it.j===i||stackMembers.indexOf(it.j)>=0;});});
   showToast(stackMembers.length?'Picked up '+b.id+' + '+stackMembers.length+' stacked on it':'Picked up '+b.id+(why?' ('+why+')':''));
 }
@@ -4458,9 +4463,18 @@ function setDown(i,why){
   var members=[i].concat(stackMembers);
   stackMembers.forEach(function(j){sim.boxes[j].carried=false;sim.boxes[j].stackOf=-1;});
   stackMembers=[];
+  // overlap on the crate below (the line-up snap, within 0.2 m, makes it 100%)
+  var below=supportingCrate(i), pct=-1;
+  if(below>=0){
+    var ob=sim.boxes[below], dd0=Math.hypot(b.x-ob.x,b.z-ob.z);
+    var rel0=b.heading-ob.heading, q0=Math.round(rel0/(Math.PI/2))*(Math.PI/2), dh0=angDiff(ob.heading+q0,b.heading);
+    pct=(dd0<=0.2+0.001&&Math.abs(dh0)<=12*Math.PI/180+1e-6)?100:Math.round(overlapPct(b,ob)*100);
+    b.ovl=pct/100;
+  }
   lineUpAfterSetDown(i,members);
   var onTrailer=sup===TRAILER.deck&&surfaceY(b.x,b.z)===TRAILER.deck;
-  showToast(sup>TRAILER.deck-0.01&&!onTrailer&&sup>0.5&&surfaceY(b.x,b.z)!==sup?'Stacked '+b.id+' on a crate':(onTrailer?'Placed '+b.id+' on BJ TITAN trailer deck':'Set '+b.id+' down'));
+  if(below>=0)showToast(pct>=80?'Stacked – '+pct+'% on':'Stacked – '+pct+'% on, unstable',pct>=80?'ok':'warn');
+  else showToast(onTrailer?'Placed '+b.id+' on BJ TITAN trailer deck':'Set '+b.id+' down');
 }
 var liftRequested=false;
 function toggleLiftDrop(){
@@ -4477,11 +4491,150 @@ function toggleLiftDrop(){
 }
 var pendingDrop=false;
 
+
+// ---------------- Unstable stacks + fork guidance tips ----------------
+var motion={aLong:0,aLat:0,dh:0};window.__motion=motion;
+var tipState={text:'',tone:'',crate:-1,fine:false,x:0,y:0,z:0,h:0,halfD:0.6};
+function overlapPct(a,o){ // share of a's footprint that lies over crate o (0..1)
+  var ha=boxHalfExtents(a), ho=boxHalfExtents(o);
+  var ox=Math.min(a.x+ha.hx,o.x+ho.hx)-Math.max(a.x-ha.hx,o.x-ho.hx);
+  var oz=Math.min(a.z+ha.hz,o.z+ho.hz)-Math.max(a.z-ha.hz,o.z-ho.hz);
+  if(ox<=0||oz<=0)return 0;
+  return Math.min(1,(ox*oz)/(4*ha.hx*ha.hz));
+}
+var STABLE_OVERLAP=0.8;
+// acceleration (m/s2) a stack with this overlap can take before it starts to slide
+function slideLimit(o){return 1.0+6.5*Math.pow(Math.max(0,o)/STABLE_OVERLAP,1.3);}
+function crateFree(x,z,skip){
+  if(Math.abs(x)>31.5||Math.abs(z)>31.5)return false;
+  if(x>TRAILER.x-TRAILER.halfX-0.8&&x<TRAILER.x+TRAILER.halfX+0.8&&z>TRAILER.z-TRAILER.halfZ-0.8&&z<TRAILER.z+TRAILER.halfZ+0.8)return false;
+  for(var k=0;k<SOLID_BOXES.length;k++){var q=SOLID_BOXES[k];if(x>q.minX-0.8&&x<q.maxX+0.8&&z>q.minZ-0.8&&z<q.maxZ+0.8)return false;}
+  for(var j=0;j<sim.boxes.length;j++){
+    if(skip.indexOf(j)>=0)continue;var o=sim.boxes[j];
+    if(o.fall&&o.fall.tx!==undefined){if(Math.hypot(x-o.fall.tx,z-o.fall.tz)<1.5)return false;continue;}
+    if(Math.hypot(x-o.x,z-o.z)<1.5)return false;
+  }
+  return true;
+}
+function startFall(group,pctNow,prefSide){
+  var k=sim.boxes[group[0]];
+  var sn=Math.sin(sim.heading),cs=Math.cos(sim.heading);
+  var spot=null,tries=[[2.6,0.2],[3.3,0.2],[2.6,-0.9],[3.3,-0.9],[4.0,0.6],[2.2,1.4],[2.8,-2.0]];
+  for(var t=0;t<tries.length&&!spot;t++){
+    for(var sd=0;sd<2&&!spot;sd++){
+      var side=sd===0?prefSide:-prefSide, lat=side*tries[t][0], lon=(k.carryLon!==undefined?k.carryLon:2.5)+tries[t][1];
+      var w=localToWorld(lat,lon,{x:0,z:0});
+      if(crateFree(w.x,w.z,group))spot={x:w.x,z:w.z,side:side};
+    }
+  }
+  if(!spot){var w2=localToWorld(prefSide*2.6,2.5,{x:0,z:0});spot={x:w2.x,z:w2.z,side:prefSide};}
+  var tx=spot.x-k.x, tz=spot.z-k.z, xa={x:cs,z:-sn};
+  group.forEach(function(j){
+    var o=sim.boxes[j];
+    o.carried=false;o.stackOf=-1;o.engaged=false;
+    var yl=(o===k)?0:Math.max(0,o.y-k.y);
+    o.fall={t:0,x0:o.x,y0:o.y,z0:o.z,tx:o.x+tx,tz:o.z+tz,ty:yl,side:spot.side,ax:xa.x,az:xa.z};
+  });
+  showToast('CRATE FELL OFF – stack was only '+Math.round(pctNow*100)+'% on','warn');
+}
+function updateFalls(dt){
+  for(var i=0;i<sim.boxes.length;i++){
+    var b=sim.boxes[i],f=b.fall;if(!f)continue;
+    f.t=Math.min(1,f.t+dt/0.6);
+    var e=1-Math.pow(1-f.t,2);
+    b.x=f.x0+(f.tx-f.x0)*e;b.z=f.z0+(f.tz-f.z0)*e;
+    b.y=f.y0+(f.ty-f.y0)*f.t*f.t;
+    var th=0.32*Math.sin(Math.PI*Math.min(1,f.t*1.15));
+    // lean toward the side it slides off (local axes of the crate)
+    var ch=Math.cos(b.heading),sh=Math.sin(b.heading);
+    var dxl=f.side*(f.ax*ch-f.az*sh), dzl=f.side*(f.ax*sh+f.az*ch);
+    b.tiltZ=-th*dxl;b.tiltX=th*dzl;
+    if(f.t>=1){b.fall=null;b.tiltX=0;b.tiltZ=0;b.y=Math.max(b.y,0);b.carryLon=undefined;}
+  }
+}
+function updateStackStability(dt){
+  if(sim.carryingIndex<0||!stackMembers.length)return;
+  var aL=motion.aLong, spd=sim.speed;
+  var lonEff=(aL*spd>=0)?Math.abs(aL)*0.6:Math.abs(aL);   // speeding up is gentler than braking
+  var aEff=Math.hypot(lonEff,motion.aLat);
+  for(var m=0;m<stackMembers.length;m++){
+    var o=sim.boxes[stackMembers[m]];
+    if(o.ovl===undefined||o.ovl>=STABLE_OVERLAP)continue;
+    var lim=slideLimit(o.ovl);
+    if(aEff>lim)o.slip=(o.slip||0)+(aEff-lim)*dt; else o.slip=Math.max(0,(o.slip||0)-8*dt);
+    if(o.slip>0.6){
+      var base=sim.boxes[sim.carryingIndex];
+      var lat0=(o.x-base.x)*Math.cos(sim.heading)-(o.z-base.z)*Math.sin(sim.heading);
+      var pref=(Math.abs(motion.aLat)>lonEff*0.8&&Math.abs(motion.dh)>1e-5)?(motion.dh>0?-1:1):(lat0>=0?1:-1);
+      var group=stackMembers.splice(m);
+      startFall(group,o.ovl,pref);
+      return;
+    }
+  }
+}
+var TIP_TOL_LAT=0.07, TIP_TOL_ANG=0.05;
+function cmText(v){return Math.max(1,Math.round(v*100))+' cm';}
+function computeTip(){
+  var T=tipState;T.text='';T.tone='';T.crate=-1;T.fine=false;
+  if(sim.carryingIndex>=0)return;
+  var tip=localToWorld(sim.sideShift,forkInfo.tipZ,{x:0,z:0});
+  var sH=Math.sin(sim.heading),cH=Math.cos(sim.heading);
+  var fs=forkState(), top=fs.top;
+  var best=-1,bs=1e9,bi=null;
+  for(var i=0;i<sim.boxes.length;i++){
+    var b=sim.boxes[i];if(b.carried||b.fall)continue;
+    var dist=Math.hypot(b.x-tip.x,b.z-tip.z);
+    var lon=(b.x-sim.x)*sH+(b.z-sim.z)*cH;
+    if(dist>4.6||lon<0.8)continue;
+    var rel=sim.heading-b.heading, q=Math.round(rel/(Math.PI/2)), e=rel-q*Math.PI/2;
+    if(Math.abs(e)>0.6)continue;
+    var lo=b.y+FORK.thick-0.05+0.008, hi=b.y+PAL.runnerH+0.012-0.008;
+    if(b.y>=TRAILER.deck-0.05)lo=Math.max(lo,TRAILER.deck+FORK.thick+0.004); // tines must clear the trailer deck edge
+    if(hi<lo)hi=lo+0.01;
+    var herr=top<lo?lo-top:(top>hi?top-hi:0);
+    var score=dist+0.6*herr;
+    if(score<bs){bs=score;best=i;bi={e:e,q:q,lo:lo,hi:hi,herr:herr,dist:dist};}
+  }
+  if(best<0)return;
+  var b=sim.boxes[best];
+  var hT=b.heading+bi.q*Math.PI/2, fx=Math.sin(hT), fz=Math.cos(hT), lx=Math.cos(hT), lz=-Math.sin(hT);
+  var halfD=(bi.q%2===0)?PAL.halfZ:PAL.halfX;
+  var forkLat=(sim.x-b.x)*lx+(sim.z-b.z)*lz+sim.sideShift;   // + : forks are left of the pallet centre line
+  var sTip=(tip.x-b.x)*fx+(tip.z-b.z)*fz;
+  var toFace=-halfD-sTip;
+  T.crate=best;T.x=b.x;T.y=b.y;T.z=b.z;T.h=hT;T.halfD=halfD;
+  var mid=(bi.lo+bi.hi)/2, ins=insertionFrac(b), text='',tone='';
+  var heightOk=bi.herr===0;
+  if(anyCrateOnForks()===best){text='TAP LIFT';tone='ok';}
+  else if(!heightOk){
+    text=(top<bi.lo?'RAISE FORKS ':'LOWER FORKS ')+cmText(Math.abs(mid-top));
+    if(bi.herr<0.3)T.fine=true;
+  }
+  else if(ins>0.03&&toFace<0.05){text='KEEP GOING';tone='ok';}
+  else{
+    var a=Math.max(0,toFace)+0.3;
+    var pen=forkPenetration(sim.x+sH*a,sim.z+cH*a,sim.heading,sim.liftHeight);
+    if(pen<=0.0005&&Math.abs(bi.e)>0.12)text='STRAIGHTEN UP';
+    else if(pen<=0.0005){text='DRIVE IN';tone='ok';T.fine=true;}
+    else if(Math.abs(bi.e)>TIP_TOL_ANG)text='STRAIGHTEN UP';
+    else if(Math.abs(forkLat)>TIP_TOL_LAT)text=(forkLat>0?'STEER RIGHT ':'STEER LEFT ')+cmText(Math.abs(forkLat));
+    else text='ADJUST FORKS';
+  }
+  T.text=text;T.tone=tone;
+}
+function updateTipUI(){
+  var el=$('tipbar');if(!el)return;
+  var t=tipState.text;
+  if(t!==el._t){el._t=t;el.textContent=t;el.style.display=t?'block':'none';}
+  var ok=tipState.tone==='ok';if(ok!==el._ok){el._ok=ok;el.classList.toggle('ok',ok);}
+}
+
 var lastLiftForDrop=null;
 function updateCrates(dt){
   var fs=forkState();
   for(var i=0;i<sim.boxes.length;i++){
     var b=sim.boxes[i];
+    if(b.fall)continue;
     if(!b.carried){
       // automatic pickup: forks in pocket and raised so the fork top presses the deck underside
       // latch engagement while the forks are low inside the pocket, so a slow frame cannot skip the pickup window
@@ -4526,12 +4679,15 @@ function updateCrates(dt){
   }
   liftRequested=false;
   updateLineup(dt);
+  updateStackStability(dt);
+  updateFalls(dt);
+  computeTip();updateTipUI();
   lastLiftForDrop=sim.liftHeight;
   var ci=sim.carryingIndex;
   var ls=$('loadstatus');
   if(ci>=0){ls.textContent='CARRYING: '+sim.boxes[ci].id+' · LIFT '+sim.liftHeight.toFixed(2)+' m';ls.classList.add('carry');ls.classList.remove('ready');}
   else if(anyCrateOnForks()>=0){ls.textContent='CRATE IN POCKET – tap LIFT';ls.classList.add('carry');ls.classList.add('ready');}
-  else if(forkTipsNearCrate()){ls.textContent='SLIDE FORKS FULLY INTO THE PALLET';ls.classList.remove('carry');}
+  else if(tipState.text){ls.textContent='TIP: '+tipState.text;ls.classList.remove('carry');ls.classList.remove('ready');}
   else{ls.textContent='Drive forks under a crate';ls.classList.remove('carry');ls.classList.remove('ready');}
 }
 
@@ -4539,8 +4695,10 @@ function updateCrates(dt){
 var wheelSpin={f:0,r:0};
 var forkBlocked=false;
 function stepSharedPhysics(dt){
-  if(keys.liftUp)setLiftChecked(sim.liftHeight+1.0*dt);
-  if(keys.liftDown){setLiftChecked(sim.liftHeight-1.0*dt);}
+  var liftK=(tipState&&tipState.fine)?0.4:1; // slower, finer lift while lining the forks up with a pocket
+  if(keys.liftUp)setLiftChecked(sim.liftHeight+1.0*liftK*dt);
+  if(keys.liftDown){setLiftChecked(sim.liftHeight-1.0*liftK*dt);}
+  var _v0=sim.speed,_h0=sim.heading;
   if(keys.tiltFwd){sim.mastTiltDeg=Math.max(-6,sim.mastTiltDeg-14*dt);syncTilt();}
   if(keys.tiltBack){sim.mastTiltDeg=Math.min(12,sim.mastTiltDeg+14*dt);syncTilt();}
   // joystick: up = forward, right = steer right (rear steer); same response as current build
@@ -4587,6 +4745,9 @@ function stepSharedPhysics(dt){
   }
   if(Math.abs(distAll)>1e-5)travel=Math.hypot(sim.x-px,sim.z-pz)*Math.sign(distAll);
   wheelSpin.f+=travel/FRONT_TIRE_R;wheelSpin.r+=travel/REAR_TIRE_R;
+  motion.aLong=(sim.speed-_v0)/Math.max(dt,1e-3);
+  motion.aLat=Math.abs(sim.speed)*Math.abs(angDiff(sim.heading,_h0))/Math.max(dt,1e-3);
+  motion.dh=angDiff(sim.heading,_h0);
   updateCrates(dt);
   sim.doorAngle+=((sim.cabDoorOpen?-1.48:0)-sim.doorAngle)*Math.min(1,0.16*dt*60);
   var gear=sim.gear+(sim.speed<-0.08?' R':'');
@@ -4709,9 +4870,13 @@ function init3D(){
     for(var j=0;j<7;j++)B(1.24,0.035,0.13,woodM,0,PAL.runnerH+0.0175,-0.53+j*0.1767,g);
     B(1.06,0.70,1.04,M(crateCols[i]),0,PAL.deckTop+0.35,0,g);
     [-0.32,0.32].forEach(function(bx){B(0.04,0.72,1.06,strapM,bx,PAL.deckTop+0.35,0,g);});
+    g.rotation.order='YXZ';
     scene.add(g);return g;
   }
   for(var ci=0;ci<sim.boxes.length;ci++)crateMeshes.push(makePallet(ci));
+  // small marker on the pallet face the forks point at: green = lined up, amber = needs adjusting
+  var tipMarker=new THREE.Mesh(new THREE.PlaneGeometry(1.0,0.16),new THREE.MeshBasicMaterial({color:0xf59e0b,transparent:true,opacity:0.9,side:THREE.DoubleSide}));
+  tipMarker.visible=false;tipMarker.renderOrder=4;scene.add(tipMarker);
 
   // Forklift
   var root=new THREE.Group();scene.add(root);
@@ -4883,7 +5048,16 @@ function init3D(){
     for(var c=0;c<crateMeshes.length;c++){
       var b=sim.boxes[c];
       crateMeshes[c].position.set(b.x,b.y,b.z);
-      crateMeshes[c].rotation.y=b.heading;
+      crateMeshes[c].rotation.set(b.tiltX||0,b.heading,b.tiltZ||0);
+    }
+    if(tipMarker){
+      var ts=tipState;
+      if(ts.crate>=0&&ts.text){
+        tipMarker.visible=true;
+        tipMarker.position.set(ts.x-Math.sin(ts.h)*(ts.halfD+0.03),ts.y+0.14,ts.z-Math.cos(ts.h)*(ts.halfD+0.03));
+        tipMarker.rotation.set(0,ts.h,0);
+        tipMarker.material.color.setHex(ts.tone==='ok'?0x22c55e:0xf59e0b);
+      }else tipMarker.visible=false;
     }
   }
 
