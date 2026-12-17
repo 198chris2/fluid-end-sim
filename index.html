@@ -5742,7 +5742,7 @@
       document.addEventListener('visibilitychange', function () { if (document.hidden) clearPanArrowHold(); });
 
       function zoomCamera(scaleFactor) {
-        state.targetCamera.radius = Math.max(0.85 * 0.35, Math.min(18.0 * 0.35, state.targetCamera.radius * scaleFactor));
+        state.targetCamera.radius = Math.max(0.85 * 0.35, Math.min(30.0, state.targetCamera.radius * scaleFactor));
       }
       btnZoomOut.addEventListener('click', function () { zoomCamera(1.22); });
       btnZoomIn.addEventListener('click', function () { zoomCamera(0.82); });
@@ -5851,7 +5851,7 @@
           state.camera.target[2] + state.camera.radius * sinPhi * Math.cos(state.camera.theta)
         ];
         var view = Mat4.lookAt(camPos, state.camera.target, [0, 1, 0]);
-        var proj = Mat4.perspective(38 * Math.PI / 180, rect.width / rect.height, 0.1, 80.0);
+        var proj = Mat4.perspective(38 * Math.PI / 180, rect.width / rect.height, 0.1, 140.0);
         var vp = Mat4.multiply(proj, view);
 
         var pickCandidates = [];
@@ -6810,7 +6810,7 @@
             state.camera.target[1] + state.camera.radius * Math.cos(state.camera.phi),
             state.camera.target[2] + state.camera.radius * sinPhi * Math.cos(state.camera.theta)
           ];
-          var vp = Mat4.multiply(Mat4.perspective(38 * Math.PI / 180, w / h, 0.1, 80.0), Mat4.lookAt(camPos, state.camera.target, [0, 1, 0]));
+          var vp = Mat4.multiply(Mat4.perspective(38 * Math.PI / 180, w / h, 0.1, 140.0), Mat4.lookAt(camPos, state.camera.target, [0, 1, 0]));
 
           function project(p) {
             var cx = vp[0] * p[0] + vp[4] * p[1] + vp[8] * p[2] + vp[12];
@@ -7338,15 +7338,195 @@
             indices: [0, 1, 2, 0, 2, 3]
           }]);
 
-          var gridVerts = [], gY = -1.520;
-          for (var g = -8; g <= 8; g++) {
-            var c = g * 0.65;
-            gridVerts.push(c, gY, -5.2, c, gY, 5.2, -5.2, gY, c, 5.2, gY, c);
+          // v33: frac trailer. Floor grid moved down to the trailer's ground (pump itself unchanged).
+          // v34: trailer turned so its long axis runs along world X; gooseneck toward +X, passenger side = +Z.
+          var TRL_G = -2.690, TRL_OFF = 6.000, TRL_SIDE = -0.845;
+          var gridVerts = [], gY = TRL_G;
+          for (var g = -5; g <= 5; g++) {
+            var c = g * 1.0;
+            gridVerts.push(-5.0, gY, c, 17.0, gY, c);
+          }
+          for (var g2 = -5; g2 <= 17; g2++) {
+            gridVerts.push(g2, gY, -5.0, g2, gY, 5.0);
           }
           var gridBuf = gl.createBuffer();
           gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
           gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gridVerts), gl.STATIC_DRAW);
           var gridVertCount = gridVerts.length / 3;
+
+          // =====================================================================
+          // v33: FRAC TRAILER (ported from Chris's Horizon Titan 15.20m tridem gooseneck file).
+          // Static procedural boxes/cylinders in unscaled world meters. Trailer coords: x across,
+          // y up from ground, z toward gooseneck; mapped by trlP() so the rear of the trailer sits
+          // under the power end and the fluid end overhangs the rear (pump size/position untouched).
+          // =====================================================================
+          function buildTrailerChunks() {
+            var out = { main: [], pe: [] };
+            var cur = {};
+            function fresh(key) { cur[key] = { positions: [], normals: [], uvs: [], colors: [], indices: [] }; out[key].push(cur[key]); }
+            fresh('main'); fresh('pe');
+            // v34: trailer +z (gooseneck/forward) -> world +X; trailer -x (right/passenger side) -> world +Z.
+            function trlP(x, y, z) { return [z + TRL_OFF, y + TRL_G, TRL_SIDE - x]; }
+            function quad(key, p0, p1, p2, p3, n, col) {
+              var b = cur[key];
+              if (b.positions.length / 3 > 60000) { fresh(key); b = cur[key]; }
+              var base = b.positions.length / 3, pts = [p0, p1, p2, p3], uv = [0, 0, 1, 0, 1, 1, 0, 1];
+              for (var i = 0; i < 4; i++) {
+                var w = trlP(pts[i][0], pts[i][1], pts[i][2]);
+                b.positions.push(w[0], w[1], w[2]);
+                b.normals.push(n[2], n[1], -n[0]);
+                b.uvs.push(uv[i * 2], uv[i * 2 + 1]);
+                b.colors.push(col[0], col[1], col[2]);
+              }
+              b.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+            }
+            function box(key, w, h, d, cx, cy, cz, col) {
+              var x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - h / 2, y1 = cy + h / 2, z0 = cz - d / 2, z1 = cz + d / 2;
+              quad(key, [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1], [1, 0, 0], col);
+              quad(key, [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0], [-1, 0, 0], col);
+              quad(key, [x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [0, 1, 0], col);
+              quad(key, [x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [0, -1, 0], col);
+              quad(key, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1], col);
+              quad(key, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, 0, -1], col);
+            }
+            // cylinder along axis 'x' or 'z' (or 'y'), with end caps
+            function cyl(key, axis, r, len, cx, cy, cz, segs, col, capCol) {
+              function P(a, t) { // a: angle, t: axial offset
+                var u = Math.cos(a) * r, v = Math.sin(a) * r;
+                if (axis === 'x') return [cx + t, cy + u, cz + v];
+                if (axis === 'z') return [cx + u, cy + v, cz + t];
+                return [cx + u, cy + t, cz + v];
+              }
+              function N(a) {
+                var u = Math.cos(a), v = Math.sin(a);
+                if (axis === 'x') return [0, u, v];
+                if (axis === 'z') return [u, v, 0];
+                return [u, 0, v];
+              }
+              var h = len / 2, i, a0, a1, am;
+              var ax = axis === 'x' ? [1, 0, 0] : (axis === 'z' ? [0, 0, 1] : [0, 1, 0]);
+              var c = P(0, 0); var ctr0, ctr1;
+              if (axis === 'x') { ctr0 = [cx - h, cy, cz]; ctr1 = [cx + h, cy, cz]; }
+              else if (axis === 'z') { ctr0 = [cx, cy, cz - h]; ctr1 = [cx, cy, cz + h]; }
+              else { ctr0 = [cx, cy - h, cz]; ctr1 = [cx, cy + h, cz]; }
+              for (i = 0; i < segs; i++) {
+                a0 = (i / segs) * Math.PI * 2; a1 = ((i + 1) / segs) * Math.PI * 2; am = (a0 + a1) / 2;
+                quad(key, P(a0, -h), P(a1, -h), P(a1, h), P(a0, h), N(am), col);
+                quad(key, ctr1, P(a0, h), P(a1, h), ctr1, ax, capCol || col);
+                quad(key, ctr0, P(a1, -h), P(a0, -h), ctr0, [-ax[0], -ax[1], -ax[2]], capCol || col);
+              }
+            }
+            var GREY = [0.36, 0.38, 0.41], DARK = [0.16, 0.17, 0.19], RED = [0.86, 0.16, 0.16], SILVER = [0.80, 0.83, 0.86];
+            var TIRE = [0.07, 0.075, 0.085], HUB = [0.55, 0.58, 0.62], BLUE = [0.10, 0.25, 0.52], YEL = [0.93, 0.70, 0.12];
+            var ALUM = [0.70, 0.73, 0.77], BLACK = [0.05, 0.055, 0.06];
+            var s, xp, dir, z;
+            // --- main frame rails (from trailer file: railX 0.56, web 0.44 tall, flanges at 0.64 / 1.12) ---
+            for (s = -1; s <= 1; s += 2) {
+              xp = 0.56 * s;
+              box('main', 0.06, 0.44, 10.35, xp, 0.88, -2.275, GREY);
+              box('main', 0.22, 0.04, 10.35, xp, 1.12, -2.275, GREY);
+              box('main', 0.22, 0.04, 10.35, xp, 0.64, -2.275, GREY);
+              box('main', 0.008, 0.075, 10.1, xp + s * 0.032, 0.96, -2.275, RED);
+              // gooseneck transition + upper neck rails
+              box('main', 0.10, 0.72, 0.70, xp, 1.16, 2.80, GREY);
+              box('main', 0.16, 0.30, 4.71, xp, 1.46, 5.205, GREY);
+              box('main', 0.24, 0.04, 4.71, xp, 1.60, 5.205, GREY);
+              box('main', 0.24, 0.04, 4.71, xp, 1.32, 5.205, GREY);
+              box('main', 0.008, 0.06, 4.56, xp + s * 0.083, 1.49, 5.205, RED);
+              // fenders over the tridem bogie
+              box('main', 0.72, 0.04, 3.10, 1.00 * s, 1.14, -5.68, ALUM);
+              box('main', 0.036, 0.13, 3.64, 1.355 * s, 1.055, -5.68, GREY);
+              box('main', 0.010, 0.025, 3.56, 1.377 * s, 1.072, -5.68, RED);
+              // landing gear legs (down)
+              box('main', 0.16, 0.78, 0.16, 0.74 * s, 1.01, 4.10, GREY);
+              box('main', 0.115, 0.64, 0.115, 0.74 * s, 0.36, 4.10, DARK);
+              box('main', 0.28, 0.04, 0.28, 0.74 * s, 0.02, 4.10, DARK);
+              // under-deck fuel tank
+              box('main', 0.52, 0.52, 2.2, 0.92 * s, 0.78, -1.6, SILVER);
+            }
+            for (z = -7.2; z <= 2.8; z += 1.0) box('main', 1.06, 0.14, 0.09, 0, 1.02, z, DARK);
+            box('main', 1.32, 0.72, 0.12, 0, 1.16, 2.65, DARK);
+            var braceZs = [3.15, 4.10, 5.05, 6.00, 6.95, 7.48];
+            for (var bi = 0; bi < braceZs.length; bi++) box('main', 1.12, 0.18, 0.10, 0, 1.46, braceZs[bi], DARK);
+            box('main', 1.66, 0.14, 0.24, 0, 1.29, 4.10, DARK);
+            box('main', 1.22, 0.032, 1.22, 0, 1.30, 6.40, DARK);
+            cyl('main', 'y', 0.036, 0.09, 0, 1.24, 6.40, 10, SILVER);
+            // rear bumper
+            box('main', 2.30, 0.16, 0.14, 0, 0.62, -7.52, DARK);
+            box('main', 2.30, 0.03, 0.03, 0, 0.71, -7.60, RED);
+            // --- tridem axles, dual wheels (12 tires) ---
+            var axZ = [-7.00, -5.68, -4.36], ai, wi, tx;
+            for (ai = 0; ai < axZ.length; ai++) {
+              cyl('main', 'x', 0.0635, 2.38, 0, 0.525, axZ[ai], 10, BLUE);
+              box('main', 0.12, 0.10, 0.50, -0.56, 0.62, axZ[ai], DARK);
+              box('main', 0.12, 0.10, 0.50, 0.56, 0.62, axZ[ai], DARK);
+              for (s = -1; s <= 1; s += 2) {
+                for (wi = 0; wi < 2; wi++) {
+                  tx = s * (1.01 + (wi === 0 ? -1 : 1) * (0.285 / 2 + 0.0275));
+                  cyl('main', 'x', 0.525, 0.285, tx, 0.525, axZ[ai], 20, TIRE);
+                }
+                cyl('main', 'x', 0.30, 0.02, s * (1.01 + 0.285 + 0.0275), 0.525, axZ[ai], 16, HUB);
+                cyl('main', 'x', 0.10, 0.06, s * 1.335, 0.525, axZ[ai], 10, SILVER);
+              }
+            }
+            // --- frac unit driveline sitting on the main deck ---
+            // transmission + engine + radiator (front, behind the gooseneck)
+            // v34: power end sits on the driver side (-Z world = trailer +x 0.605); driveline runs forward (+z) from it.
+            var DLX = 0.605;
+            cyl('main', 'z', 0.07, 1.60, DLX, 1.68, -4.25, 10, SILVER);            // driveshaft power end -> transmission
+            box('main', 0.90, 0.86, 1.00, DLX, 1.59, -2.95, DARK);                  // transmission
+            box('main', 1.00, 1.15, 2.80, DLX, 1.735, -1.00, YEL);                  // diesel engine block
+            box('main', 0.80, 0.20, 2.40, DLX, 2.41, -1.00, DARK);                  // valve covers / intake
+            cyl('main', 'y', 0.09, 1.25, DLX + 0.30, 2.90, -0.20, 12, DARK);        // exhaust stack
+            box('main', 2.40, 2.30, 1.10, 0, 2.31, 1.35, GREY);                     // radiator / cooler package
+            box('main', 2.20, 2.10, 0.02, 0, 2.31, 1.91, BLACK);                    // cooler fan face
+            box('main', 2.56, 0.08, 10.40, 0, 1.18, -2.30, [0.26, 0.27, 0.29]);    // deck plate
+            // --- power end (fades out when the camera goes behind the fluid end) ---
+            var BORE_T = (-0.988) - TRL_G;    // plunger centerline height in trailer coords
+            // v34: power end behind the fluid end on the driver side; stay rods/plungers run across the trailer (trailer x).
+            // trailer x 0.605 = world z -1.45 (same spacing behind the fluid end as v33).
+            box('pe', 1.30, 1.08, 1.90, 0.605, 1.76, -6.00, BLUE);                   // crankcase
+            cyl('pe', 'z', 0.42, 1.80, 0.605, 2.18, -6.00, 18, BLUE);                // rounded crank housing top (crank axis along trailer length)
+            box('pe', 0.12, 0.50, 1.60, -0.105, BORE_T, -6.00, DARK);                // crosshead nose plate (faces fluid end)
+            box('pe', 0.36, 0.42, 0.36, 0.605, 1.80, -4.98, DARK);                   // gearbox stub (toward gooseneck)
+            var rodZ = [-6.86, -5.14], rodY = [BORE_T - 0.17, BORE_T + 0.17], ri, rj;
+            for (ri = 0; ri < 2; ri++) for (rj = 0; rj < 2; rj++) {
+              cyl('pe', 'x', 0.035, 0.62, -0.455, rodY[rj], rodZ[ri], 10, SILVER);   // stay rods to fluid end
+            }
+            return out;
+          }
+          var trailerChunks = buildTrailerChunks();
+          var trailerBufs = uploadChunkList(gl, trailerChunks.main);
+          var trailerPeBufs = uploadChunkList(gl, trailerChunks.pe);
+          var trailerWhiteTex = createSolidColorTexture(gl, 255, 255, 255);
+          function drawTrailerPart(bufs, viewProj, camPos, cutHoleX, alpha) {
+            var savedScale = pumpScaleNow, savedClip = txHoleClip, savedId = pickCurrentId;
+            pumpScaleNow = 1.0; txHoleClip = 0.0; pickCurrentId = 0;
+            try {
+              drawMetalChunks(bufs, trailerWhiteTex, [1.0, 1.0, 1.0], 26.0, 0.22, viewProj, camPos, 0, cutHoleX, [0, 0, 0], [1, 1, 1], false, alpha);
+            } finally {
+              pumpScaleNow = savedScale; txHoleClip = savedClip; pickCurrentId = savedId;
+            }
+          }
+          function trailerPeAlpha(camPos) {
+            // Solid from the front and from the sides. Fades out only when the camera is behind the fluid end
+            // and roughly in line with it (looking at the packing/clamp side), so it never blocks that view
+            // and the camera can't end up stuck inside the power end.
+            var behind = Math.max(0.0, Math.min(1.0, ((-0.30) - camPos[2]) / 0.45));
+            var inLine = Math.max(0.0, Math.min(1.0, (2.6 - Math.abs(camPos[0])) / 1.0));
+            return 1.0 - behind * inLine;
+          }
+          function drawTrailerSolid(viewProj, camPos, cutHoleX) {
+            drawTrailerPart(trailerBufs, viewProj, camPos, cutHoleX, 1.0);
+            if (trailerPeAlpha(camPos) >= 0.999) drawTrailerPart(trailerPeBufs, viewProj, camPos, cutHoleX, 1.0);
+          }
+          function drawTrailerFade(viewProj, camPos, cutHoleX) {
+            var a = trailerPeAlpha(camPos);
+            if (pickPassActive || a < 0.05 || a >= 0.999) return;
+            gl.depthMask(false);
+            drawTrailerPart(trailerPeBufs, viewProj, camPos, cutHoleX, a * 0.6);
+            gl.depthMask(true);
+          }
 
           var outerTexClean = createStainlessTexture(gl, false, false);
           var newBilletCapTex = createStainlessTexture(gl, false, true);
@@ -7484,7 +7664,7 @@
             ]);
 
             var view = Mat4.lookAt(camPos, state.camera.target, [0, 1, 0]);
-            var proj = Mat4.perspective(38 * Math.PI / 180, aspect, 0.1, 80.0);
+            var proj = Mat4.perspective(38 * Math.PI / 180, aspect, 0.1, 140.0);
             var viewProj = Mat4.multiply(proj, view);
             var cutHoleX = (state.cutawayMode === 1) ? (getHoleX(0) - 0.360) : getHoleX(state.activeHole);
             var nowMs = proxNow();
@@ -7519,6 +7699,7 @@
           function drawScenePass(viewProj, camPos, cutHoleX) {
             gl.disable(gl.CULL_FACE); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true);
             if (pickPassActive) gl.clearColor(0, 0, 0, 1); else gl.clearColor(0.031, 0.051, 0.094, 1.0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+            drawTrailerSolid(viewProj, camPos, cutHoleX); // v33: frac trailer (opaque, pick id 0)
 
             // 1. Medium-Dark Industrial Steel Grey (#5c636c) VULCAN 2500MAX Monoblock Housing & Side Port Hardware
             var headSteelGreyTint = [0.44, 0.48, 0.53];
@@ -7897,8 +8078,10 @@
             }
 
 
+            drawTrailerFade(viewProj, camPos, cutHoleX); // v33: see-through power end when viewing the rear of the fluid end
+
             // 6. Subtle Reference Floor Grid
-            if (camPos[1] > -1.490 && !pickPassActive) {
+            if (camPos[1] > TRL_G + 0.03 && !pickPassActive) {
               gl.useProgram(lineProg);
               var lPos = gl.getAttribLocation(lineProg, 'aPos');
               gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, 'uViewProj'), false, viewProj);
